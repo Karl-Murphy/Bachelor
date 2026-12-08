@@ -1,0 +1,2564 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{wrapfig}
+\usetikzlibrary{arrows.meta, positioning, fit, calc, backgrounds}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage{float}
+\titleformat{\paragraph}[hang]{\normalfont\normalsize\bfseries}{\theparagraph}{1em}{}
+\titlespacing*{\paragraph}{0pt}{3.25ex plus 1ex minus .2ex}{0.5em}
+\usepackage{hyperref}   % load hyperref last
+
+% ---------------------------------------------------------------- colours
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+
+% --- notation -------------------------------------------------------------------------------------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\N}{\mathbb{N}}
+\newcommand{\Q}{\mathbb{Q}}
+\newcommand{\Sset}{\mathcal{S}}          % states
+\newcommand{\Gset}{\mathcal{G}}          % goal states
+\newcommand{\Iset}{\mathcal{I}}          % initial states
+\newcommand{\Act}{\mathit{Act}}          % actions
+\newcommand{\Oset}{\mathcal{O}}          % observations
+\newcommand{\Dist}{\mathrm{Dist}}
+\newcommand{\obs}{\mathrm{obs}}
+\newcommand{\goalobs}{\checkmark}        % observation of a goal state
+\newcommand{\dark}{\bot}                 % observation of a state without a sensor
+\newcommand{\MinExpRew}{\mathrm{MinExpRew}}
+\newcommand{\ExpRew}{\mathrm{ExpRew}}
+\newcommand{\Cfull}{C_{\mathrm{full}}}
+\newcommand{\Mem}{\mathcal{N}}           % memory nodes of the controller
+\newcommand{\one}{\mathbf{1}}
+\tikzset{
+  box/.style   ={draw=cTxt, rounded corners=3pt, thick, align=center, font=\small,
+                 inner sep=4pt, fill=white},
+  stage/.style ={draw=#1, rounded corners=4pt, very thick, fill=#1!6},
+  op/.style    ={draw=#1, rounded corners=2pt, thick, fill=#1!12, align=center,
+                 font=\footnotesize, inner sep=3pt, minimum height=6mm},
+  arr/.style   ={-{Stealth[length=5pt,width=4pt]}, thick, draw=cTxt},
+  title/.style ={font=\small\bfseries, text=cTxt},
+  note/.style  ={font=\scriptsize, text=cTxt!85, align=center},
+  gn/.style    ={circle, draw=cTxt, fill=white, inner sep=0pt, minimum size=2.6mm, thick},
+  ge/.style    ={draw=cLoc, line width=1.1pt},
+  xe/.style    ={draw=cGlo, line width=0.8pt, dashed},
+  ve/.style    ={draw=cVirt, line width=0.5pt, densely dotted},
+  sum/.style   ={circle, draw=cTxt, thick, fill=white, inner sep=0pt, minimum size=5mm,
+                 font=\small},
+}
+
+\newcommand{\mazegraph}[1]{%
+  \coordinate (g1) at (0,0);   \coordinate (g2) at (0.6,0);  \coordinate (g3) at (1.2,0);
+  \coordinate (g5) at (0,0.6); \coordinate (g4) at (1.2,0.6);
+  \coordinate (g6) at (0,1.2); \coordinate (g7) at (0.6,1.2); \coordinate (g8) at (1.2,1.2);
+  \coordinate (g9) at (0.6,0.6);
+  \ifnum#1=1
+    \coordinate (vn) at (0.6,2.05);
+    \foreach \a in {1,...,9} \draw[ve] (vn) -- (g\a);
+    \draw[xe] (g1) to[bend left=12] (g7);
+    \draw[xe] (g5) to (g3);
+    \draw[xe] (g2) to[bend right=15] (g8);
+    \draw[xe] (g6) to (g4);
+    \draw[xe] (g9) to[bend left=25] (g1);
+    \draw[xe] (g9) to (g8);
+  \fi
+  \draw[ge] (g1)--(g2)--(g3)--(g4)--(g8)--(g7)--(g6)--(g5);
+  \draw[ge] (g2)--(g9);
+  \foreach \a in {1,2,4,6,7,8,9} \node[gn] at (g\a) {};
+  \node[gn, fill=cGoal]  at (g5) {};
+  \node[gn, fill=cSens]  at (g3) {};
+  \ifnum#1=1
+    \node[gn, draw=cVirt, fill=cVirt!25, minimum size=3.4mm] at (vn) {};
+  \fi
+}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\definecolor{cEnc}{HTML}{2A9D8F}   % encoders
+\definecolor{cLoc}{HTML}{3B6FB6}   % local GatedGCN / graph edges
+\definecolor{cGlo}{HTML}{D9822B}   % global attention / expander edges
+\definecolor{cVirt}{HTML}{8E5BA8}  % virtual node
+\definecolor{cGoal}{HTML}{2E8B57}
+\definecolor{cSens}{HTML}{C0392B}
+\definecolor{cTxt}{HTML}{333333}
+\definecolor{cGray}{HTML}{888888}
+
+\title{Learning Sensor Selection for the Optimal Observability Problem\\
+       with Finite-State Controllers and Sparse Graph Transformers}
+\author{Karl Johan Murphy Mogensen\\[2pt]
+        \small BSc project, Artificial Intelligence and Data, Technical University of Denmark}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+An agent that cannot observe its surroundings fully has to rely on sensors, and sensors are a
+limited resource. The Optimal Observability Problem asks where a limited number of sensors should
+be placed in a Markov decision process so that an agent reaches its goal at the lowest expected
+cost. Earlier work solves small instances exactly with symbolic methods, but these methods often
+time out when the budget is too small to keep the optimal cost. This report studies a relaxed
+version of the problem in which the agent remembers the last sensor it has seen. A placement is
+scored by an oracle that trains a finite-state controller with an exact policy gradient in a
+fraction of a second. A graph neural network, which combines gated graph convolutions with the
+sparse attention of Exphormer, learns from this oracle alone to place the sensors one at a time.
+It is trained by rollout-based policy iteration and tested on 1000 unseen problems in each of six
+environments, namely mazes, cubes and irregular Delaunay graphs, each with deterministic and with
+slippery moves. Without any oracle call the network reaches 89--93\,\% of the reward of the best
+known placement. With 50 oracle calls it reaches 98--99\,\%, and on the problems where every
+placement could be checked it finds an optimal placement in 85--96\,\% of the cases. A comparison
+of six feature sets shows that the network mainly needs to know which action is optimal in each
+state.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%==================================================================================================
+\section{Introduction}\label{sec:intro}
+%==================================================================================================
+
+An agent can only act on what it observes. A robot in a warehouse, for example, may only know
+where it is when it passes one of a few markers on the floor. An agent with complete information
+can often reach its goal efficiently, but information is not free. Sensors cost hardware,
+installation and processing, so the designer of a system has to decide which parts of the world
+the agent should be able to observe. Konsta, Lluch Lafuente and Matheja formalise this design
+question as the \emph{Optimal Observability Problem} (OOP)~\cite{konsta2024}.
+
+In the OOP the environment is described as a Markov decision process (MDP). The situations the
+agent can be in are called states. In every state the agent chooses an action, and the action moves
+it to a next state according to fixed probabilities. Every step costs one unit, and the agent wants
+to reach a goal state in as few steps as possible on average. The rule by which the agent chooses
+its actions is called a \emph{strategy}. If the agent cannot see which state it is in, but only an
+observation that may be the same for several states, the process becomes a partially observable
+Markov decision process (POMDP). The OOP then asks the following question. Given an MDP, a goal
+state, a budget of observations and a threshold on the expected cost, can observations be assigned
+to the states so that the resulting POMDP stays within both the budget and the threshold?
+
+The OOP is undecidable in general, but it becomes decidable when the strategies and the
+observations are restricted~\cite{konsta2024}. One such restriction is the \emph{Sensor Selection
+Problem} (SSP). Every state can be given a sensor. On a sensor the agent knows exactly where it is,
+and in every other state it receives the same blank observation. In the SSP the agent must also use
+a \emph{positional} strategy, which means that its choice depends only on its current observation.
+It therefore has to act in the same way in every state without a sensor. The question is whether
+the sensors can be placed so that the expected cost stays below a given threshold.
+
+\begin{wrapfigure}{r}{0.45\textwidth}   % r = right side, then the width it takes up
+  \centering
+  \begin{tikzpicture}[scale=1.0, every node/.style={font=\small}]
+    \fill[green!30] (2,0) rectangle (3,1);
+    \fill[blue!18] (2,2) rectangle (3,3);
+    \fill[blue!18] (2,1) rectangle (3,2);
+    \draw[step=1, thick] (0,0) grid (3,3);
+    \foreach \i/\x/\y in {0/0/2, 1/1/2, 2/2/2, 3/0/1, 4/1/1, 5/2/1, 6/0/0, 7/1/0, 8/2/0}
+      \node at (\x+0.5, \y+0.5) {$s_{\i}$};
+  \end{tikzpicture}
+  \caption{The $3 \times 3$ grid example. The sensors on $s_2$ and $s_5$ are blue, and the goal $s_8$ is
+    green. All other non-goal states give the observation $\dark$.}
+  \label{fig:grid}
+\end{wrapfigure}
+Figure~\ref{fig:grid} shows a small instance. The map is a $3 \times 3$ grid with nine states, and
+the goal is in the bottom-right corner. The agent can move up, down, left and right, and it stays
+where it is if it walks into the edge of the grid. It starts in a uniformly random state other than
+the goal and has to reach the goal as quickly as possible. An agent that always knows where it is
+needs $\Cfull = 18/8 = 2.25$ steps on average. With sensors on $s_2$ and $s_5$, a positional
+strategy keeps this optimum. It moves right until it reaches a sensor and then moves down.
+
+With a budget of a single sensor this optimum can no longer be reached, and budgets of this kind
+are the subject of this report. Without any sensor, the best the agent can do is to move right or
+down with equal probability, which takes 3.69 steps on average. A single sensor next to the goal
+lowers this to 3.04 steps. Section~\ref{sec:relaxed} returns to this example to show when it helps
+the agent to remember the last sensor it has seen.
+
+The SSP has so far been solved with symbolic methods, namely brute-force enumeration with a
+probabilistic model checker and parameter synthesis with an SMT solver~\cite{konsta2024}. Zvizdenco
+and Bosquetti~\cite{zvizdenco2026} made these methods faster by several orders of magnitude by
+adding heuristic enumeration, and they also ran the first reinforcement learning experiments on
+the problem. Two observations from their work motivate this project. First, the problem splits
+naturally into two levels. An outer search chooses where the sensors go, and an inner \emph{oracle}
+evaluates the partially observable process that a placement creates. This suits machine learning,
+since the oracle can provide the reward that guides the outer search. Second, the hard cases are
+those with \emph{small} budgets. When the budget is large enough to keep the optimal cost, the
+optimal strategy of the fully observable process shows which states must be told apart. Below that
+budget the symbolic oracles often time out, and the learning methods tried
+in~\cite{zvizdenco2026}, which treat the states as independent, fail. The authors name models that
+capture the topology of the world and the correlations between sensors as future work.
+
+Learning to solve combinatorial problems on graphs is an active field. Khalil et
+al.~\cite{khalil2017} train a graph neural network with reinforcement learning to build a solution
+one node at a time, which is the same pattern this project uses to place sensors. The training
+scheme used here, rollout-based policy iteration, builds on the rollout algorithms of Bertsekas et
+al.~\cite{bertsekas1997} and is related to expert iteration~\cite{anthony2017}. On the side of the
+agent, finite-state controllers have long been used as compact strategies for POMDPs, either
+trained by gradient methods~\cite{meuleau1999} or synthesised from parameters~\cite{junges2018}.
+
+\paragraph{Approach.}
+This project addresses the small-budget case with a learned model. The model does not need a
+budget that keeps the optimal cost. On most of the problems it is trained on, the budget is below
+that level, and only on small maps does it often suffice. Depending on the environment, between
+0 and 22\,\% of the test problems can still reach the optimal cost. The model does need one change
+to the SSP. With few sensors, a positional strategy must use the
+same behaviour in almost every state, which amounts to a random walk over most of the map. The
+agent is therefore allowed to remember the last sensor it has seen, so that its behaviour between
+sensors can depend on where it has been. This variant is called the \emph{relaxed SSP} (rSSP) and
+is defined in Section~\ref{sec:relaxed}. The project has two parts, which follow the two levels
+above.
+
+\begin{itemize}
+  \item \textbf{Oracle.} A placement is evaluated by a small \emph{finite-state controller} (FSC)
+        whose memory is the last sensor the agent has seen. The controller is trained by an exact
+        policy gradient, without sampling, in a fraction of a second (Section~\ref{sec:fsc}).
+  \item \textbf{Search.} A graph neural network reads the map as a graph and selects the sensors
+        one at a time. Its architecture combines Exphormer~\cite{shirzad2023}, a sparse graph
+        transformer, with gated graph convolutions. The network is trained once for a family of
+        maps and then places sensors on unseen maps with $B$ forward passes and no controller
+        training (Section~\ref{sec:method}).
+\end{itemize}
+
+\paragraph{Research question.}
+\emph{Can a graph neural network learn to select sensors for the relaxed Sensor Selection Problem
+on maps it has not seen, at budgets far below those that preserve optimal behaviour, using only a
+controller-based oracle as training signal?}
+
+Two sub-questions follow from it.
+\begin{enumerate}
+  \item Which input features does the network need in order to place sensors well?
+  \item Does the method work across different kinds of environments, including three-dimensional
+        maps, irregular graphs and moves that can slip?
+\end{enumerate}
+
+\paragraph{Contributions.}
+\begin{itemize}
+  \item A fast and exact oracle that scores a placement by training a finite-state
+        controller~\cite{meuleau1999} with an exact policy gradient~\cite{sutton2000}, computed
+        from sparse linear solves without sampling (Section~\ref{sec:fsc}). On test placements its
+        cost lies on average less than 3\,\% above the best cost that much more expensive training
+        finds (Section~\ref{sec:res-oracle}).
+  \item A method that trains an Exphormer network~\cite{shirzad2023} to place sensors one at a
+        time, using rollout-based policy iteration~\cite{bertsekas1997,anthony2017} with the
+        oracle as the only training signal (Section~\ref{sec:method}).
+  \item An evaluation in six environments against random search, exact optima on small maps and
+        the symbolic methods of~\cite{konsta2024,zvizdenco2026} on their benchmarks
+        (Section~\ref{sec:performance}). Without oracle calls the network reaches 89--93\,\% of
+        the reward of the best known placement, and with 50 oracle calls it reaches 98--99\,\%.
+  \item A comparison of feature sets across the same six environments
+        (Section~\ref{sec:feature-eval}). It shows that the network needs per-action information,
+        such as the optimal actions behind the heuristics of~\cite{zvizdenco2026}, and that the
+        most expensive feature, which requires training a controller, is not needed.
+\end{itemize}
+
+\paragraph{Outline.}
+Section~\ref{sec:Preliminaries} defines the problem and introduces graph neural networks and
+Exphormer. Section~\ref{sec:fsc} describes the oracle, and Section~\ref{sec:method} the network and
+how it is trained. Section~\ref{sec:setup} describes the environments and the experimental setup.
+Section~\ref{sec:res-oracle} tests how far the oracle can be trusted,
+Section~\ref{sec:performance} evaluates the network on the rSSP, and
+Section~\ref{sec:feature-eval} compares the feature sets. Section~\ref{sec:discussion} discusses
+the limitations of the results, and Section~\ref{sec:conclusion} concludes.
+
+%==================================================================================================
+\section{Preliminaries}\label{sec:Preliminaries}
+%==================================================================================================
+
+\subsection{Problem}\label{sec:problem}
+
+This section defines the problem formally. It starts from the OOP of~\cite{konsta2024} and narrows
+it down to the rSSP that this project studies.
+
+\subsubsection{Markov decision processes and partial observability}
+
+\begin{definition}[MDP]
+A Markov decision process is a tuple $M = (\Sset, \Iset, \Gset, \Act, P, \mathrm{rew})$ with a
+finite set of states $\Sset$, initial states $\Iset \subseteq \Sset$ (drawn uniformly), goal states
+$\Gset \subseteq \Sset$, a finite set of actions $\Act$, transition probabilities
+$P \colon \Sset \times \Act \to \Dist(\Sset)$ and a reward function
+$\mathrm{rew} \colon \Sset \to \R_{\ge 0}$.
+\end{definition}
+
+Rewards are added up along a path until the first goal state is reached. They are to be minimised,
+so they act as costs. Throughout this project $\mathrm{rew}(s) = 1$ for $s \notin \Gset$,
+$\mathrm{rew}(s) = 0$ for $s \in \Gset$, and $\Iset = \Sset \setminus \Gset$. The cost of a path is
+therefore its number of steps, and the objective is the expected number of steps to the goal from a
+uniformly drawn non-goal state. Problems of this kind are known as stochastic shortest path
+problems~\cite{bertsekas1991}.
+
+A strategy $\sigma \colon \Sset^{+} \to \Dist(\Act)$ maps the history of visited states to a
+distribution over actions. Its expected cost $\ExpRew^{\sigma}(M)$ is the expected accumulated cost
+if the goal is reached with probability one, and infinite otherwise. The minimal expected cost is
+$\MinExpRew(M) = \inf_{\sigma} \ExpRew^{\sigma}(M)$. A strategy is \emph{positional} if it depends
+on the current state only, and \emph{deterministic} if it always puts all probability on one
+action. For an MDP there is always an optimal strategy that is both positional and deterministic.
+Its cost-to-go $v^*$ satisfies the Bellman equations
+\begin{equation}\label{eq:bellman}
+  v^*(s) = 0 \quad (s \in \Gset), \qquad
+  v^*(s) = 1 + \min_{a \in \Act} \sum_{s' \in \Sset} P(s' \mid s, a)\, v^*(s') \quad (s \notin \Gset),
+\end{equation}
+which are solved by value iteration. The optimal cost under full observability is
+\begin{equation}\label{eq:cfull}
+  \Cfull = \MinExpRew(M) = \frac{1}{|\Sset \setminus \Gset|} \sum_{s \in \Sset \setminus \Gset} v^*(s).
+\end{equation}
+
+\begin{definition}[POMDP]
+A partially observable MDP is a tuple $\mathcal{M} = (M, \Oset, \obs)$ of an MDP $M$, a finite
+set of observations $\Oset$ and an observation function
+$\obs \colon \Sset \to \Oset \uplus \{\goalobs\}$ with $\obs(s) = \goalobs$ iff $s \in \Gset$.
+\end{definition}
+
+The agent does not see the state $s$ but only the observation $\obs(s)$, so states with the same
+observation look the same to it. A strategy for $\mathcal{M}$ must therefore be
+\emph{observation-based}. It has to make the same choice after two histories that produce the same
+sequence of observations and actions. $\MinExpRew(\mathcal{M})$ is the infimum of the expected cost
+over observation-based strategies. Since these form a subset of the strategies of $M$,
+\begin{equation}\label{eq:lowerbound}
+  \MinExpRew(\mathcal{M}) \;\ge\; \MinExpRew(M) = \Cfull .
+\end{equation}
+The POMDP obtained from $M$ with the observation function $\obs$ is written $M\langle \obs \rangle$.
+A positional observation-based strategy is a function $\sigma \colon \Oset \to \Dist(\Act)$, and
+$\MinExpRew_{p}$ denotes the infimum over these strategies only. In contrast to MDPs, randomisation
+matters for such strategies. A deterministic positional strategy must take the same action in all
+states that look alike, and it can therefore fail to reach the goal at all, while a randomised one
+still reaches it with probability one~\cite{singh1994,konsta2024}.
+
+\subsubsection{The Optimal Observability Problem}
+
+The OOP asks whether a solution exists when both the cost and the number of observations are
+limited.
+
+\begin{definition}[Optimal Observability Problem~\cite{konsta2024}]\label{def:oop}
+Given an MDP $M$, a budget $B \in \N_{\ge 1}$ and a threshold $\tau \in \Q_{\ge 0}$, is there an
+observation function $\obs \colon \Sset \to \Oset \uplus \{\goalobs\}$ with $|\Oset| \le B$ such
+that $\MinExpRew(M\langle \obs \rangle) \le \tau$?
+\end{definition}
+
+Without the budget the problem is trivial, since one observation per non-goal state gives full
+observability. With the budget the problem is undecidable~\cite{konsta2024}, because evaluating a
+single observation function already requires solving a POMDP over strategies with unbounded memory.
+Decidable variants are obtained by restricting the strategies. For positional deterministic
+strategies the problem is NP-complete. For positional randomised strategies it is called the
+\emph{Positional Observability Problem} (POP), and it is decidable in the existential theory of the
+reals (ETR) and hence in PSPACE~\cite{konsta2024}. The decision procedure encodes the choice of the
+observation function as Boolean parameters and the strategy as real parameters of a parametric
+Markov chain, and it hands the resulting polynomial constraints to an SMT solver.
+
+\subsubsection{The Sensor Selection Problem}
+
+In the SSP the observations are tied to locations. Every non-goal state $s$ has a location sensor
+$@s$ that can be switched on or off. For a set $D \subseteq \Sset \setminus \Gset$ of switched-on
+sensors, the \emph{location POMDP} $M\langle \obs_D \rangle$ has the observation function
+\begin{equation}\label{eq:obsD}
+  \obs_D(s) =
+  \begin{cases}
+    @s       & \text{if } s \in D, \\
+    \goalobs & \text{if } s \in \Gset, \\
+    \dark    & \text{otherwise.}
+  \end{cases}
+\end{equation}
+On a sensor the agent knows exactly where it is, and everywhere else it sees the same symbol
+$\dark$. States without a sensor are called \emph{dark}.
+
+\begin{definition}[Sensor Selection Problem~\cite{konsta2024}]\label{def:ssp}
+Given an MDP $M$, a budget $B \in \N_{\ge 1}$ and a threshold $\tau \in \Q_{\ge 0}$, is there a set
+$D \subseteq \Sset \setminus \Gset$ of at most $B$ sensors such that
+\[
+  \MinExpRew_{p}\big(M\langle \obs_D \rangle\big) \le \tau \,?
+\]
+\end{definition}
+
+A positional strategy of a location POMDP consists of one action distribution $x_{@s}$ for every
+sensor $s \in D$ and a single distribution $x_{\dark}$ that is used in all dark states. Like the
+POP, the SSP is decidable in ETR~\cite{konsta2024}. The encoding adds a Boolean variable for every
+state that says whether its sensor is switched on, so that the solver chooses the placement and the
+strategy at the same time.
+
+\subsubsection{The relaxed SSP with controller memory}\label{sec:relaxed}
+
+The restriction to positional strategies is what makes the SSP decidable. It is, however, a
+restriction on the agent and not a property of the application, since an agent that passes a
+sensor can remember it. This project changes the SSP in two ways.
+
+\paragraph{Optimisation instead of decision.}
+This project is interested in budgets for which the fully observable optimum cannot be reached, so
+there is no natural threshold. The threshold $\tau$ is therefore dropped, and the task is to find
+the best placement of $B$ sensors. An SSP instance $(M, B, \tau)$ in the sense of
+Definition~\ref{def:ssp} corresponds to asking whether the optimal value is at most $\tau$.
+
+\paragraph{Memory instead of positional strategies.}
+The second change lets the agent remember the last sensor it has seen. As with a positional
+strategy, the agent uses one action distribution for all dark states, but it may switch to a new
+distribution every time it passes a sensor. Between two sensors the agent then only has to be
+guided to the next sensor or to the goal, and its behaviour can be specific to the region behind
+the last sensor.
+
+The grid of Figure~\ref{fig:grid} with a single sensor shows when this helps. With the sensor in
+the top-right corner $s_2$, a positional strategy must use the same mixture of moving right and
+moving down in every dark state. It also has to use it on $s_5$ after it has passed the sensor, and
+it needs 3.45 steps on average. An agent that remembers the sensor can switch to always moving down
+after $s_2$, and it needs only 3.14 steps. Memory does not help everywhere, however. With the
+sensor on $s_5$, next to the goal, both kinds of strategy need 3.04 steps, since the agent reaches
+the goal directly from the sensor. The two kinds of strategy are also not nested. A positional
+strategy can use a special action on the sensor itself and return to its dark behaviour afterwards,
+which an agent that keeps the new distribution cannot do.
+
+Formally, the agent is a finite-state controller~\cite{meuleau1999} with the memory nodes
+$\Mem_D = D \cup \{m_0\}$, where $m_0$ stands for ``no sensor seen yet''. The memory switches to
+$s$ whenever the agent sees the sensor $s$, and Section~\ref{sec:fsc} gives the details. For a set
+of sensors $D$, let $x = (x_m)_{m \in \Mem_D}$ be the action distributions of the controller and
+$J_D(x)$ its exact expected cost in the location POMDP $M\langle \obs_D \rangle$. The cost of a
+placement is the cost of the best such controller,
+\begin{equation}\label{eq:CD}
+  C(D) = \min_{x \in \Dist(\Act)^{\Mem_D}} J_D(x).
+\end{equation}
+Together with the first change, this gives the problem studied in this project.
+
+\begin{definition}[Relaxed Sensor Selection Problem]\label{def:relaxed}
+Given an MDP $M$ and a budget $B \in \N_{\ge 1}$, find
+\begin{equation}\label{eq:relaxed}
+  D^* \in \operatorname*{arg\,min}_{D \subseteq \Sset \setminus \Gset,\; |D| = B} C(D).
+\end{equation}
+\end{definition}
+
+Placements are compared by their \emph{reward}
+\begin{equation}\label{eq:reward}
+  r(D) = \frac{\Cfull}{C(D)}.
+\end{equation}
+By~\eqref{eq:lowerbound} the reward lies between 0 and 1. It is 1 when the placement lets the
+controller do as well as an agent that observes every state, and it falls towards 0 as the expected
+cost grows. A placement whose best controller can get stuck, so that the goal is not reached with
+probability one, has an infinite cost and the reward 0. Minimising the cost and maximising the
+reward give the same placements, but rewards are easier to compare between maps, since they do not
+grow with the size of the map in the way that costs do.
+
+\begin{remark}[Using the whole budget]
+For unrestricted observation-based strategies, more information never hurts. Refining the
+observation function can only enlarge the set of observation-based strategies, so the minimal cost
+cannot increase~\cite{zvizdenco2026}. This motivates placing exactly $B$ sensors
+in~\eqref{eq:relaxed} rather than at most $B$. For the controller the argument does not carry over
+directly, since an additional sensor also overwrites the memory when the agent passes it.
+\end{remark}
+
+\clearpage
+
+\subsection{Graph neural networks and Exphormer}\label{sec:gnn}
+
+The model that computes the node embeddings in this project is Exphormer, a type of graph neural
+network (GNN). Since the method depends on it, this section recaps GNNs and explains Exphormer.
+
+\subsubsection{Message passing on graphs}
+
+An MDP is naturally a graph. The states are the nodes, and two states are joined by an edge if some
+action moves the agent between them. A GNN is a natural way to exploit this structure. It learns an
+embedding for each node from the node and edge features and from the structure of the graph. Let
+$G = (V, E)$ be a graph with node features $x_i$ and edge features $e_{ij}$. A \emph{message
+passing neural network} (MPNN)~\cite{gilmer2017} computes an embedding $h_i^{(\ell)} \in \R^{d}$
+for every node by repeatedly exchanging messages along the edges,
+\begin{equation}\label{eq:mpnn}
+  h_i^{(\ell+1)} = \phi\Big( h_i^{(\ell)},\ \bigoplus_{j \in \mathcal{N}(i)}
+  \psi\big( h_i^{(\ell)}, h_j^{(\ell)}, e_{ij} \big) \Big),
+\end{equation}
+where $\psi$ and $\phi$ are learned functions, $\bigoplus$ is a permutation-invariant aggregation
+such as a sum or a mean, and $\mathcal{N}(i)$ are the neighbours of $i$. Every layer repeats this
+exchange, and the final embeddings are used for the task at hand. In this project a two-layer
+multi-layer perceptron (MLP) turns each final embedding into a score, and the scores decide where
+the sensors are placed.
+
+\paragraph{GatedGCN.}
+The MPNN used in this project is the residual gated graph convolution
+(GatedGCN)~\cite{bresson2017}, which updates node and edge embeddings together. For every edge it
+computes a gate between 0 and 1 from the embeddings of the two end nodes and of the edge itself. A
+node then adds up the messages of its neighbours, each weighted by the gate of its edge. The gates
+let a node weigh its neighbours differently depending on the edge, for instance on whether the edge
+leads towards the goal. Batch normalisation, a ReLU and a residual connection follow for both the
+nodes and the edges. Appendix~\ref{app:hyper} gives the equations.
+
+\paragraph{Long-distance information flow.}
+Each layer moves information one step along the edges, so after $L$ layers a node only knows its
+$L$-hop neighbourhood. Stacking more layers does not solve this well. With many layers the
+embeddings of neighbouring nodes tend to become alike, an effect known as over-smoothing. In
+addition, the information of an exponentially growing neighbourhood has to pass through few edges
+and be compressed into a fixed-size vector, an effect known as over-squashing~\cite{alon2021}. For
+sensor selection this is a real limitation. The value of a sensor depends on the whole map, namely
+on where the goal is, where the other sensors are and where an agent without information ends up.
+In a maze, two states can also be many moves apart even when the map is small.
+
+Graph transformers address this by letting every node attend to every other
+node~\cite{vaswani2017}, which gives each layer a global view of the graph. The GraphGPS
+framework~\cite{rampasek2022} combines both ideas. Every layer runs a local message-passing network
+and a global attention in parallel and adds their outputs. Full attention, however, costs
+$O(|V|^2)$ time and memory per layer, and it ignores the structure of the graph unless positional
+encodings are added.
+
+\subsubsection{Exphormer}
+
+The graph transformer used in this project is Exphormer~\cite{shirzad2023}. It replaces full
+attention by attention along a sparse set of edges and combines it with a message-passing network
+in the GraphGPS framework. Shirzad et al.\ report competitive results on a wide range of graph
+datasets, with the best results on some of them, and show that Exphormer scales to larger graphs
+than earlier graph transformers~\cite{shirzad2023}. The maps in this project have at most 125
+states, so full attention would also have been affordable. Exphormer was chosen because its
+attention keeps the structure of the map visible through the edges of the map itself, and because
+it keeps the method open to larger maps. Full attention was not tried, so this choice is not backed
+by an experiment. The architecture is shown in Figure~\ref{fig:exphormer}.
+
+\begin{figure}[H]
+  \centering
+  \resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[>=Stealth, font=\small, text=cTxt]
+
+% ---- (1) input graph -------------------------------------------------
+\begin{scope}[shift={(0.65,0.35)}]
+  \mazegraph{0}
+\end{scope}
+\node[title, anchor=south] (t1) at (1.25,2.45) {Input graph};
+\node[note] at (1.25,2.05) {\textcolor{cGoal}{\Large$\bullet$}\,goal\quad
+                            \textcolor{cSens}{\Large$\bullet$}\,sensor};
+\node[note, anchor=north] at (1.25,0.0)
+  {$G=(V,E)$\\[2pt]
+   node features $x_v\in\mathbb{R}^{F_v}$\\[1pt]
+   edge features $e_{uv}\in\mathbb{R}^{F_e}$};
+\begin{scope}[on background layer]
+  \node[stage=cGray, fit={(-0.2,-1.45) (2.7,2.85)}] (S1) {};
+\end{scope}
+
+% ---- (2) encoders ----------------------------------------------------
+\node[title, anchor=south] at (5.1,2.45) {Feature encoders};
+\node[op=cEnc, minimum width=31mm] (nenc) at (5.1,1.55)
+  {Node encoder\\[1pt]$\mathrm{Lin}(x_v)\,[+\,\mathrm{MLP}(x_v)]$};
+\node[op=cEnc, minimum width=31mm] (eenc) at (5.1,0.15)
+  {Edge encoder\\[1pt]$\mathrm{Lin}(e_{uv})\,[+\,\mathrm{MLP}(e_{uv})]$};
+\node[note, anchor=north] at (5.1,-0.5)
+  {$h_v^{(0)},\;e_{uv}^{(0)}\in\mathbb{R}^{d}$\\[1pt]
+   (optional BatchNorm)};
+\begin{scope}[on background layer]
+  \node[stage=cEnc, fit={(3.3,-1.45) (6.9,2.85)}] (S2) {};
+\end{scope}
+
+% ---- (3) attention graph --------------------------------------------
+\begin{scope}[shift={(8.3,0.1)}]
+  \mazegraph{1}
+\end{scope}
+\node[title, anchor=south] at (8.9,2.45) {Expander graph};
+\node[note, anchor=north] at (8.9,-0.15)
+  {$\textcolor{cLoc}{E}\;\cup\;\textcolor{cGlo}{E_{\mathrm{exp}}}\;\cup\;
+    \textcolor{cVirt}{E_{\mathrm{virt}}}$\\[2pt]
+   expander of 4 random\\Hamiltonian cycles};
+\begin{scope}[on background layer]
+  \node[stage=cGlo, fit={(7.5,-1.45) (10.3,2.85)}] (S3) {};
+\end{scope}
+
+% ---- (4) the layer stack ---------------------------------------------
+\foreach \k/\o in {2/0.16,1/0.08} {
+  \node[draw=cTxt, rounded corners=4pt, very thick, fill=white,
+        minimum width=26mm, minimum height=24mm] at (12.2+\o,0.85+\o) {};
+}
+\node[draw=cTxt, rounded corners=4pt, very thick, fill=cTxt!4,
+      minimum width=26mm, minimum height=24mm, align=center] (stack) at (12.2,0.85)
+  {\textbf{Exphormer layer}\\[2pt]
+   \textcolor{cLoc}{GatedGCN}\\ $+$\\ \textcolor{cGlo}{Exphormer attn.}\\[1pt] $+$ FFN};
+\node[font=\large\bfseries, anchor=north] at (12.2,-0.45) {$\times\,L$};
+\node[note, anchor=north] at (12.2,-0.95) {$L=5$ layers};
+
+% ---- (5) output embeddings -----------------------------------------
+\node[title, anchor=south] at (15.65,2.45) {Node embeddings};
+\foreach \i/\c in {0/20,1/45,2/10,3/70,4/30,5/55} {
+  \fill[cLoc!\c, draw=cTxt, thin] (15.14+\i*0.17,0.6) rectangle ++(0.17,1.2);
+}
+\node[note, anchor=north] at (15.65,0.45)
+  {$h_v^{(L)}\in\mathbb{R}^{d}$\\ for every $v\in V$};
+\begin{scope}[on background layer]
+  \node[stage=cLoc, fit={(14.3,-1.45) (17.0,2.85)}] (S5) {};
+\end{scope}
+
+\draw[arr] (S1.east |- nenc) -- (nenc.west);
+\draw[arr] (S1.east |- eenc) -- (eenc.west);
+\draw[arr] (S2.east |- 0,0.85) -- (S3.west |- 0,0.85);
+\draw[arr] (S3.east |- 0,0.85) -- ($(stack.west)+(0,0)$);
+\draw[arr] ($(stack.east)+(0.2,0)$) -- (S5.west |- 0,0.85);
+\def\yb{-4.6}
+
+% inputs
+\node[box, minimum width=17mm] (hin) at (0.6,\yb) {$h^{(\ell)},\,e^{(\ell)}$};
+
+% local branch
+\node[op=cLoc, minimum width=72mm, anchor=west] (gg) at (2.2,\yb+1.05)
+  {\textbf{GatedGCN} on $E$ \\[2pt]
+   $\hat e_{uv}=D h_u + E\,h_v + C\,e_{uv}$\\[1pt]
+   $\hat h_u = A h_u + \dfrac{\sum_{v\in\mathcal N(u)}\sigma(\hat e_{uv})\odot B h_v}
+                          {\sum_{v\in\mathcal N(u)}\sigma(\hat e_{uv})+\varepsilon}$};
+\node[op=cLoc, anchor=west, minimum width=22mm] (ggn) at ($(gg.east)+(0.45,0)$)
+  {BN, ReLU,\\dropout,\\$+$ residual, BN};
+
+% global branch
+\node[op=cGlo, minimum width=72mm, anchor=west] (at) at (2.2,\yb-1.15)
+  {\textbf{Exphormer attention} on $E\cup E_{\mathrm{exp}}\cup E_{\mathrm{virt}}$ ($4$ heads)\\[2pt]
+   $s_{uv}=\exp\!\Big(\mathrm{clip}\big(\big\langle \tfrac{W_Q h_u\,\odot\,W_K h_v}{\sqrt{d_k}},\,
+            W_E e_{uv}\big\rangle\big)\Big)$\\[1pt]
+   $\hat h_u = \dfrac{\sum_{v} s_{uv}\, W_V h_v}{\sum_{v} s_{uv}}$};
+\node[op=cGlo, anchor=west, minimum width=22mm] (atn) at ($(at.east)+(0.45,0)$)
+  {dropout,\\$+$ residual,\\BN};
+% merge + FFN
+\node[sum] (plus) at (13.25,\yb) {$+$};
+\node[op=cTxt, minimum width=22mm] (ffn) at (15.5,\yb)
+  {FFN $d\!\to\!2d\!\to\!d$\\ReLU, dropout\\$+$ residual, BN};
+\node[box, minimum width=17mm, anchor=north] (hout) at (15.5,\yb-1.15)
+  {$h^{(\ell+1)}$};
+% arrows (bottom row)
+\coordinate (split) at (1.75,\yb);
+\draw[thick, cTxt] (hin.east) -- (split);
+\draw[arr] (split) |- (gg.west);
+\draw[arr] (split) |- (at.west);
+\draw[arr] (gg) -- (ggn);
+\draw[arr] (at) -- (atn);
+\draw[arr] (ggn.east) -| (plus.north);
+\draw[arr] (atn.east) -| (plus.south);
+\draw[arr] (plus) -- (ffn);
+\draw[arr] (ffn) -- (hout);
+% updated edge features leave the GatedGCN
+\draw[arr, cLoc] (ggn.north) -- ++(0,0.4) node[right, font=\footnotesize, text=cLoc] {$e^{(\ell+1)}$};
+
+% frame for the zoom
+\begin{scope}[on background layer]
+  \node[draw=cTxt!70, rounded corners=5pt, thick, dashed, fill=cTxt!2,
+        fit={(-0.2,\yb-2.3) (17.0,\yb+2.65)}] (zoom) {};
+\end{scope}
+\node[title, anchor=north west, fill=cTxt!2, inner sep=2pt] at ($(zoom.north west)+(0.15,-0.1)$)
+  {Inside one Exphormer layer $\ell$};
+\end{tikzpicture}
+  }
+  \caption{The Exphormer network. The top row shows the input graph, the feature encoders, the attention
+    graph and the stack of $L$ layers that produces the node embeddings. The bottom row shows what
+    happens inside one layer.}
+  \label{fig:exphormer}
+\end{figure}
+
+In short, the network consists of the following steps.
+\begin{itemize}
+  \item \textbf{Input features.} The features are given with the input graph or computed from it.
+  \item \textbf{Feature encoding.} Every feature is encoded and added to its node or edge.
+  \item \textbf{Expander graph.} Additional edges are added so that information can travel far.
+  \item \textbf{Exphormer layers.} The node and edge embeddings pass through several layers that
+        combine message passing with Exphormer attention.
+  \item \textbf{Node embeddings.} An MLP turns the final embeddings into scores.
+\end{itemize}
+
+\paragraph{Feature encoding.}
+Each node and each edge is represented as a vector with $d$ dimensions. The input features are
+mapped by a learned linear function, and the results are added together to give the initial node
+and edge encodings.
+
+\paragraph{Expander graphs.}
+Exphormer replaces full attention by attention along the edges of a sparse \emph{interaction graph}
+$H$, which is built from three kinds of edges.
+\begin{enumerate}
+  \item \textbf{Local edges.} The edges $E$ of the input graph, in both directions, keep the
+        structure of the map visible to the attention.
+  \item \textbf{Expander edges.} The edges of a random regular expander graph of constant degree on
+        $V$ create short paths between nodes that are far apart in the map.
+  \item \textbf{Virtual nodes.} A small number of additional nodes is connected to every node of
+        the graph and acts as a global summary.
+\end{enumerate}
+The number of edges of $H$ is $O(|V| + |E|)$. This allows interactions over long distances while
+the computation stays linear in the size of the graph. An expander graph is a sparse graph in which
+every pair of nodes is connected by a short path, with a length that grows only logarithmically
+with the number of nodes~\cite{hoory2006}. Information can therefore travel between any two nodes
+in a few attention layers, while every layer uses only $O(|V|)$ expander
+edges~\cite{shirzad2023}. A random regular graph is a good expander with high probability. It can
+be built as the union of a few random Hamiltonian cycles~\cite{friedman2003}, and this is the
+construction used here, with four cycles (Table~\ref{tab:hyper}). Appendix~\ref{app:expanders}
+gives the formal definition.
+
+\paragraph{Attention.}
+For an edge $j \to i$ of $H$ with edge features $e_{ij}$, attention head $k$ with head dimension
+$d_k$ computes the weight and the update
+\begin{equation}\label{eq:attention}
+  s_{ij} = \exp\!\Big( \mathrm{clip}_{[-5, 5]} \Big( \sum_{c=1}^{d_k}
+           \frac{(K h_j)_c\, (Q h_i)_c}{\sqrt{d_k}}\, (E e_{ij})_c \Big) \Big), \qquad
+  h_i^{\mathrm{att}} = \frac{\sum_{j \in \mathcal{N}_H(i)} s_{ij}\, V h_j}
+                            {\sum_{j \in \mathcal{N}_H(i)} s_{ij}},
+\end{equation}
+with learned key, query, edge and value matrices $K, Q, E, V$. The outputs of the heads are
+concatenated. This is dot-product attention restricted to the neighbours of $i$ in $H$ and modulated
+by the edge features. The three kinds of edges share one attention mechanism and are told apart by
+their features. Local edges carry the encoded features of the input graph, all expander edges share
+one learned feature vector, and the edges to and from a virtual node have learned feature vectors
+of their own. The virtual nodes have learned initial embeddings and are updated like ordinary
+nodes.
+
+\paragraph{Exphormer layer.}
+An Exphormer layer in the GraphGPS framework, as used here, computes
+\begin{align}
+  h^{\mathrm{loc}} &= \mathrm{BN}\big( \mathrm{GatedGCN}(h, e) \big), &
+  h^{\mathrm{glob}} &= \mathrm{BN}\big( h + \mathrm{Attn}_H(h) \big), \notag\\
+  \tilde{h} &= h^{\mathrm{loc}} + h^{\mathrm{glob}}, &
+  h' &= \mathrm{BN}\big( \tilde{h} + W_2\, \mathrm{ReLU}(W_1 \tilde{h}) \big), \label{eq:layer}
+\end{align}
+where BN is batch normalisation, the GatedGCN runs on the edges of the input graph
+(Appendix~\ref{app:hyper}, including its own residual connection), and $\mathrm{Attn}_H$ is the
+attention~\eqref{eq:attention}. The local part gives the network a strong bias towards the
+structure of the map, and the sparse global part gives every node access to information from the
+whole map within a few layers.
+
+%==================================================================================================
+\section{The oracle}\label{sec:fsc}
+%==================================================================================================
+
+The oracle scores a placement by training the best controller it can find for it. This section
+describes the controller, how its expected cost is computed exactly, how it is trained, and which
+properties make it useful as an oracle.
+
+\subsection{Controllers with memory}
+
+A finite-state controller (FSC)~\cite{meuleau1999} is a strategy with a finite memory. In general
+it consists of an initial node, a finite set of memory nodes $\Mem$, an action function
+$\gamma \colon \Mem \times \Oset \to \Dist(\Act)$ and a memory update
+$\delta \colon \Mem \times \Oset \to \Mem$. A positional strategy is the special case with a single
+node.
+
+In this project no single policy has to lead the agent from every state to the goal. Each memory
+node only has to guide the agent from its sensor to the next sensor or to the goal, which usually
+takes a few steps. This keeps the policies from turning into random walks. For a set of sensors
+$D$, the controller uses the memory nodes $\Mem_D = D \cup \{m_0\}$ of
+Section~\ref{sec:relaxed}, so $|\Mem_D| = B + 1$, and it has the following structure.
+\begin{itemize}
+  \item \textbf{Memory update.} The controller remembers the last sensor,
+        \begin{equation}\label{eq:update}
+          u(m, o) = \begin{cases} s & \text{if } o = @s \text{ for a sensor } s \in D, \\
+                                   m & \text{if } o = \dark . \end{cases}
+        \end{equation}
+        An episode that starts in the state $s_0$ starts in the node $u(m_0, \obs_D(s_0))$.
+  \item \textbf{Action function.} Every node has a softmax distribution with the logits
+        $\theta_m \in \R^{|\Act|}$,
+        \begin{equation}\label{eq:softmax}
+          \pi_\theta(a \mid m) = \frac{\exp \theta_{m,a}}{\sum_{b \in \Act} \exp \theta_{m,b}},
+        \end{equation}
+        where $m$ is the node \emph{after} the update with the current observation.
+\end{itemize}
+This gives a controller with $(B + 1)\,|\Act|$ parameters and one policy per memory node.
+
+\subsection{Calculating controller cost}
+
+For fixed parameters, the map and the controller together behave like an ordinary Markov chain,
+and the expected number of steps of a Markov chain can be computed exactly by solving a linear
+system. The states of this chain are the pairs $(s, m)$ of a state and a memory node. Let $X$ be
+the set of non-goal pairs that can be reached from the start, and let $P_\theta \in \R^{X \times X}$
+be the transition matrix among them,
+\begin{equation}\label{eq:chain}
+  P_\theta\big((s, m), (s', m')\big) = \sum_{a \in \Act} \pi_\theta(a \mid m)\, P(s' \mid s, a)\,
+  \big[\, m' = u(m, \obs_D(s')) \,\big], \qquad s' \notin \Gset .
+\end{equation}
+Moving into a goal leaves the chain, so the rows of $P_\theta$ sum to at most one. Let
+$d_0 \in \R^{X}$ be the start distribution, with the weight $1 / |\Iset|$ on the pair that each
+initial state starts in. If the goal is reached with probability one from every pair in $X$, then
+$I - P_\theta$ is invertible. The expected cost-to-go $V$, the expected number of visits $\mu$ per
+episode and the expected cost $J$ of the controller are then
+\begin{equation}\label{eq:solves}
+  V = (I - P_\theta)^{-1} \one, \qquad
+  \mu = (I - P_\theta)^{-\top} d_0, \qquad
+  J(\theta) = d_0^{\top} V = \mu^{\top} \one .
+\end{equation}
+The first identity is the Bellman equation $V = \one + P_\theta V$ of the chain. Both linear systems
+have the matrix $I - P_\theta$, which is sparse, since a pair has only as many successors as its
+state has successor states in the map. One sparse LU factorisation therefore serves both solves.
+The cost $J(\theta)$ is \emph{exact}, and no episodes are simulated.
+
+\subsection{Policy gradient}
+
+The gradient of $J$ follows from~\eqref{eq:solves}. Differentiating $V = \one + P_\theta V$ gives
+$\mathrm{d}V = (I - P_\theta)^{-1}\, \mathrm{d}P_\theta\, V$, and hence
+\begin{equation}\label{eq:dJ}
+  \mathrm{d}J = d_0^{\top} (I - P_\theta)^{-1}\, \mathrm{d}P_\theta\, V
+              = \mu^{\top}\, \mathrm{d}P_\theta\, V .
+\end{equation}
+The action value of taking action $b$ in the pair $(s, m)$ and following the controller afterwards
+is
+\begin{equation}\label{eq:Q}
+  Q(s, m, b) = 1 + \sum_{s' \notin \Gset} P(s' \mid s, b)\, V\big(s', u(m, \obs_D(s'))\big),
+\end{equation}
+so that $V(s, m) = \sum_{b} \pi_\theta(b \mid m)\, Q(s, m, b)$. By~\eqref{eq:chain},
+$(\mathrm{d}P_\theta V)(s, m) = \sum_{a} \mathrm{d}\pi_\theta(a \mid m)\, \big(Q(s, m, a) - 1\big)$,
+and for the softmax~\eqref{eq:softmax},
+$\partial \pi_\theta(a \mid m) / \partial \theta_{m,b}
+ = \pi_\theta(a \mid m)\,\big([a = b] - \pi_\theta(b \mid m)\big)$.
+Inserting both into~\eqref{eq:dJ}, the constant $-1$ cancels because the probabilities of a node sum
+to one, and
+\begin{equation}\label{eq:gradient}
+  \frac{\partial J}{\partial \theta_{m,b}}
+  = \pi_\theta(b \mid m) \sum_{s \,:\, (s, m) \in X} \mu(s, m)\, \big( Q(s, m, b) - V(s, m) \big).
+\end{equation}
+This is the policy gradient theorem~\cite{sutton2000} for a softmax policy that shares its
+parameters between all states with the same memory node, evaluated exactly. The visit counts $\mu$
+and the advantages $Q - V$ come from the two solves in~\eqref{eq:solves}, so the gradient has no
+sampling variance. One gradient costs about one sparse LU factorisation of a matrix with one row per
+reachable pair, which is at most $(n - |\Gset|)(B + 1)$ rows.
+
+\subsection{Training the controller}\label{sec:fsc-training}
+
+The controller starts from the uniform policy ($\theta = 0$) and is trained by gradient descent on
+$J$. It runs at most 1000 policy updates. It stops earlier when the best cost found has improved by
+less than a relative $\delta = 10^{-3}$ over the last $p = 25$ steps, and the best iterate is
+returned. Both the early stopping and the cap on the number of steps are needed because training
+controllers takes most of the time when the network is trained, which makes a very large number of
+oracle calls.
+
+\paragraph{Normalised step per node.}
+Every node moves a fixed length $\eta$ along its own part of the gradient,
+\begin{equation}\label{eq:step}
+  \theta_m \leftarrow \theta_m - \eta\, \frac{g_m}{\lVert g_m \rVert_2}, \qquad
+  g_m = \nabla_{\theta_m} J .
+\end{equation}
+The size of $g_m$ grows with how often the node $m$ is visited and with the costs, which range over
+several orders of magnitude between maps. With a normalised step, rarely visited nodes still learn,
+and one step length works for all maps.
+
+\paragraph{Pruning.}
+A softmax never assigns the probability exactly zero, and this matters more than it seems. Suppose
+that a rare action with the probability $\epsilon$ leads into a part of the map that the agent can
+only leave through rare actions again. The agent enters that part only about $\epsilon$ of the
+time, but once inside, it stays for about $1/\epsilon$ steps. The action therefore costs about
+$\epsilon \cdot 1/\epsilon = O(1)$ steps, however small $\epsilon$ is, and the cost only disappears
+at $\epsilon = 0$, which the gradient cannot reach. After training, actions with
+$\pi_\theta(a \mid m) < p_{\min}$ are therefore set to exactly zero one at a time, rarest first, and
+each cut is kept only if the exact $J$ does not increase. The remaining parameters are then trained
+again, and the procedure is repeated until a round prunes nothing or a maximal number of rounds is
+reached. A cut that makes the goal unreachable from some reachable pair gives $J = \infty$ and is
+never kept. Table~\ref{tab:hyper} gives the values used in the experiments.
+
+\subsection{The controller as an oracle}
+
+The cost returned for a placement $D$ is $\hat{C}(D) = J_D(\hat\theta)$ for the trained parameters
+$\hat\theta$. Three properties of this cost matter for the rest of the report.
+\begin{itemize}
+  \item \emph{It is an upper bound.} $J_D$ is not convex in $\theta$, and gradient descent finds a
+        local optimum, so $\hat{C}(D) \ge C(D)$. Section~\ref{sec:res-oracle} measures how loose
+        this bound is. Outside that section, $C(D)$ and $r(D)$ refer to the oracle's values.
+  \item \emph{It is deterministic.} The same map and placement always give the same cost, so costs
+        can be cached and shared between runs.
+  \item \emph{It is cheap.} A controller for the maps of this project is trained in a fraction of a
+        second on one CPU core (Section~\ref{sec:res-oracle}). The work is sparse linear algebra on
+        small systems, which does not benefit from a GPU, so many controllers are trained in
+        parallel on CPU cores instead.
+\end{itemize}
+
+%==================================================================================================
+\section{Learning to place sensors}\label{sec:method}
+%==================================================================================================
+
+Section~\ref{sec:problem} introduced the relaxed sensor selection problem, which is meant for
+budgets at which the agent has to act below the fully observable optimum. Section~\ref{sec:fsc}
+described the oracle that scores a placement, and Section~\ref{sec:gnn} the Exphormer architecture.
+This section shows how a network based on Exphormer is trained with this oracle to solve the rSSP.
+
+\subsection{Overview}
+
+Figure~\ref{fig:pipeline} shows how the components fit together. The central idea is to use the
+oracle, which scores a placement, as the reward signal from which the network learns. A
+\emph{problem}, which is an MDP with a budget $B$, is turned into a graph with features. The network
+scores each node, and a sensor is placed on the node with the highest score. This is repeated on the
+updated graph until all $B$ sensors are placed. The oracle then evaluates the placement, and during
+training its reward is used to update the network.
+
+\begin{figure}[ht]
+  \centering
+  \begin{tikzpicture}[
+      box/.style={draw, rounded corners, align=center, minimum height=1.1cm, font=\small,
+                  inner sep=4pt},
+      arr/.style={-{Stealth[length=2.2mm]}, thick}]
+    \node[box] (map) {map $M$,\\ budget $B$};
+    \node[box, right=0.9cm of map] (graph) {graph with features\\ of $(M, D_t, B - t)$};
+    \node[box, right=0.9cm of graph] (net) {Exphormer:\\ score $q_\phi(v)$ per state};
+    \node[box, right=0.9cm of net] (place) {placement\\ $D_B$};
+    \node[box, below=1.0cm of place] (oracle) {oracle trains an FSC,\\ exact cost $C(D_B)$};
+    \node[box, below=1.0cm of net] (loss) {rollout rewards $r$,\\ listwise loss};
+    \draw[arr] (map) -- (graph);
+    \draw[arr] (graph) -- (net);
+    \draw[arr] (net) -- node[above, font=\scriptsize] {$t = B$} (place);
+    \draw[arr] (net.north) to[out=120, in=60, looseness=1.2]
+        node[above, font=\scriptsize] {$D_{t+1} = D_t \cup \{\arg\max_v q_\phi(v)\}$} (graph.north);
+    \draw[arr] (place) -- (oracle);
+    \draw[arr, dashed] (oracle) -- (loss);
+    \draw[arr, dashed] (loss) -- node[right, font=\scriptsize] {training only} (net);
+  \end{tikzpicture}
+  \caption{The pipeline. Solid arrows show how the network places $B$ sensors. Dashed arrows show the
+    training signal, which is the reward $r = \Cfull / C$ of completed placements and comes from
+    the oracle alone.}
+  \label{fig:pipeline}
+\end{figure}
+
+The rest of the section follows the pipeline. Section~\ref{sec:selection} turns the choice of a set
+of sensors into a sequence of choices of one sensor each. Section~\ref{sec:features} describes the
+graph and the features the network reads at every step, and Section~\ref{sec:network} the network
+itself. Section~\ref{sec:training} explains how the network is trained with the oracle, and
+Section~\ref{sec:inference} how the trained network places sensors on a new map, with or without
+oracle calls. Appendix~\ref{app:hyper} collects all settings in Table~\ref{tab:hyper}.
+
+\paragraph{The oracle as a black box.}
+The network only uses the rewards that the oracle produces, so any other oracle could be used
+instead of the one in Section~\ref{sec:fsc}. Training makes a very large number of oracle calls,
+however, so the oracle has to be cheap. Even with the oracle of this project, which trains a
+controller in 0.15--0.77 seconds on one core, and with seven controllers trained in parallel, one
+training run took between 6 and 24 hours (Section~\ref{sec:perf-cost}).
+
+\subsection{Sensor selection as a sequential decision}\label{sec:selection}
+
+Exphormer produces one score per node, whereas a solution of the rSSP is a set of $B$ nodes. The
+simplest bridge is to score every state once and take the $B$ best. This ignores the interaction
+between sensors, however, since the value of a sensor depends strongly on where the other sensors
+are. The network therefore builds the placement \emph{autoregressively}. Given the map, the sensors
+placed so far and the number of sensors left, it selects one new sensor, and it is run again until
+$B$ sensors have been placed,
+\begin{equation}\label{eq:greedy}
+  D_0 = \emptyset, \qquad
+  D_{t+1} = D_t \cup \Big\{ \operatorname*{arg\,max}_{v \in \Sset \setminus (\Gset \cup D_t)}
+            q_\phi(v \mid M, D_t, B - t) \Big\}, \qquad t = 0, \dots, B - 1 .
+\end{equation}
+The features that depend on the placement are recomputed after every step, so later sensors are
+chosen with knowledge of the earlier ones. This is how the network can take the interaction between
+sensors into account, which is what makes the problem combinatorial.
+
+\subsection{Graph encoding}\label{sec:features}
+
+Exphormer can run on a plain graph, but the features it reads are a core part of its performance.
+Many features could be added, from basic ones such as transition probabilities to more advanced
+ones such as the probability of returning to a state within $k$ steps. It is not clear in advance
+which information the network needs to place sensors well, and the only way to find out is to train
+networks with different features. The features were therefore designed as a pool, and
+Section~\ref{sec:feature-eval} compares groups of them. The pool ranges from a bare description of
+the problem to quantities that require solving the fully observable MDP or training a controller.
+Table~\ref{tab:featpool} gives an overview, and Appendix~\ref{app:features} describes every feature.
+
+The design of the pool follows one observation about the controller. Between two sensors the
+controller applies the same action distribution in every dark state. A sensor is therefore most
+useful where the right action changes, and it is wasted inside a region where the same action is
+right everywhere. Several families of features try to describe this, either through the optimal
+actions or through where a fixed action leads the agent.
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \begin{tabular}{l l cccccc}
+    \toprule
+    & & \multicolumn{6}{c}{feature group (Section~\ref{sec:experiments})} \\
+    \cmidrule(l){3-8}
+    family & computed from & min. & bas. & ext. & atom. & drift & max. \\
+    \midrule
+    problem description
+      & map & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark \\
+    sensor distance
+      & map & & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark \\
+    optimal cost $v^*$
+      & value iteration & & & \checkmark & \checkmark & \checkmark & \checkmark \\
+    return probabilities
+      & map & & & \checkmark & & \checkmark & \checkmark \\
+    optimal actions
+      & value iteration & & & & \checkmark & & \checkmark \\
+    pure drift
+      & map & & & & & \checkmark & \checkmark \\
+    FSC drift
+      & trained controller & & & & & & \checkmark \\
+    structure
+      & map & & & & & & \checkmark \\
+    \midrule
+    \multicolumn{2}{l}{node columns (maze)} & 3 & 6 & 18 & 18 & 32 & 68 \\
+    \bottomrule
+  \end{tabular}
+  \caption{The feature pool by family, with the source each family is computed from and the feature
+    groups of Section~\ref{sec:experiments} that contain it. The problem description consists of the
+    goal, the sensors and the number of sensors left, together with the transition probabilities of
+    the edges. Value iteration means that the features need the optimal costs of the fully
+    observable problem~\eqref{eq:bellman}. Appendix~\ref{app:features} describes every feature.}
+  \label{tab:featpool}
+\end{table}
+
+\paragraph{Optimal actions.}
+These are the two notions behind the decomposition heuristics of~\cite{zvizdenco2026}. A state's
+\emph{optimal signature} marks for every action whether the action is optimal in that state under
+full observability. States with the same signature form an \emph{atomic distinguishability group}.
+Every state gets the fraction of states in its group and the fraction of states that share at least
+one optimal action with it.
+
+\paragraph{Pure drift.}
+Between two sensors the controller applies the same action distribution in every dark state
+(Section~\ref{sec:relaxed}), so the agent \emph{drifts}. For the drift ``always take action $a$'',
+the path from every start is traced until it reaches the goal, a sensor or a state it cannot leave.
+Each state gets the fraction of starts that end up stuck in it, the fraction that pass through it
+before getting stuck, and the length of its own path. These are computed for every action, together
+with the maxima of the first two over the actions.
+
+\paragraph{FSC drift.}
+This is the same idea for a trained controller. A controller is trained once per map without any
+sensors, and its single action distribution defines a Markov chain in which the goal and the sensors
+absorb the agent. From this chain, every dark state gets its expected occupancy, the fraction of
+starts that pass through it, and its \emph{dark cost}, which is the expected cost from the state
+minus $v^*$. It also gets the drop in expected cost if it became a sensor, and the map gets the
+ratio of the overall cost to $\Cfull$. The fundamental matrix of the chain is computed once per map
+and updated for a placement $D$ by a Schur complement in $O(n |D|^2)$.
+
+\paragraph{Static and dynamic features.}
+Features that do not depend on the placement are computed once per map. The others are recomputed
+after every sensor, and Table~\ref{tab:features} marks them. They are the sensor indicator, the
+number of sensors left, every distance, hitting time and direction relative to the nearest sensor,
+the drift features and the coverage gain. They are what lets the network see the earlier sensors
+when it chooses the next one (Section~\ref{sec:selection}). Without the candidate features of
+Table~\ref{tab:features}, the pool has 54 node columns and 8 edge columns for a maze with four
+actions, and the candidate features add up to 14 node columns. The per-action features grow with the
+number of actions, to 60 node columns for six actions and 66 for eight.
+
+\subsection{Network}\label{sec:network}
+
+The network consists of the graph encoding of the previous section, the Exphormer architecture of
+Section~\ref{sec:gnn}, and a two-layer MLP that turns the embeddings into scores. The main decision
+about the network was the choice of hyperparameters, such as the number of layers and the hidden
+dimension. Given the large number of hyperparameters and the training time of each model, an
+exhaustive search was not feasible. The approach of the original Exphormer paper~\cite{shirzad2023}
+was taken instead. The settings of earlier models trained on graphs of a similar size served as a
+starting point, and a few of them were adjusted in preliminary runs, which are not reported here. The resulting hyperparameters are therefore not optimal. They are listed in
+Table~\ref{tab:hyper} in Appendix~\ref{app:hyper} and are shared by all experiments.
+
+\subsection{Training by rollout-based policy iteration}\label{sec:training}
+
+There is no labelled data, and the optimal placement is unknown for almost every problem of the size
+studied here. The training target therefore has to come from the oracle's evaluation of complete
+placements. The network is trained by rollout-based approximate policy
+iteration~\cite{bertsekas1997}, in the spirit of expert iteration~\cite{anthony2017}. The idea of a
+rollout is to judge a choice by trying it out. A candidate sensor is added, the current network
+completes the rest of the placement, and the oracle scores the result. Comparing these scores shows
+which candidates lead to better placements, and the network is then trained to prefer them.
+
+One iteration of training consists of a collection phase and a fitting phase
+(Algorithm~\ref{alg:training}). During collection, placements are built and evaluated on $E$ maps
+with the same frozen copy of the network. The resulting samples are then used to update the network
+in the fitting phase.
+
+\begin{algorithm}[H]
+\caption{Rollout-based policy iteration for sensor selection}\label{alg:training}
+\begin{algorithmic}[1]
+\Require network $q_\phi$, oracle $r(\cdot)$, problem sampler, buffer of the last $N$ iterations
+\For{iteration $= 1, \dots, I$}
+  \State $\phi^- \gets \phi$ \Comment{frozen copy, evaluation mode}
+  \For{each of $E$ sampled problems $(M, B)$} \Comment{collection, episodes run concurrently}
+    \State $D \gets \emptyset$
+    \For{$t = 0, \dots, B - 1$}
+      \State $v^{\mathrm{net}} \gets \arg\max_v q_{\phi^-}(v \mid M, D, B - t)$
+      \State $\mathcal{C} \gets$ all free states if at most $c_{\max}$, else the top $k$ by
+             $q_{\phi^-}$ and $k'$ random ones
+      \For{$v \in \mathcal{C}$}
+        \State $Q(v) \gets r\big(\textsc{Complete}_{\phi^-}(D \cup \{v\}, B)\big)$
+               \Comment{greedy completion, then oracle}
+      \EndFor
+      \State store the sample $(M, D, B, \mathcal{C}, Q)$
+      \State with probability $\beta$: $v^{\mathrm{next}} \gets v^{\mathrm{net}}$; otherwise
+             $v^{\mathrm{next}} \gets \arg\max_{v \in \mathcal{C}} Q(v)$
+      \State $D \gets D \cup \{v^{\mathrm{next}}\}$
+    \EndFor
+  \EndFor
+  \For{each epoch and minibatch of samples from the buffer} \Comment{fitting}
+    \State $p \gets \mathrm{softmax}\big( (Q - \bar{Q}) / (T \cdot \mathrm{std}(Q)) \big)$;\quad
+           skip samples with $\mathrm{std}(Q) < \sigma_{\min}$
+    \State update $\phi$ by an AdamW step on
+           $\mathcal{L} = -\sum_{v \in \mathcal{C}} p(v) \log \mathrm{softmax}_{\mathcal{C}}(q_\phi)(v)$
+  \EndFor
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Rollout values.}
+For a partial placement $D_t$ and a candidate $v$, the rollout value is the reward of adding $v$ and
+then continuing like the frozen network,
+\begin{equation}\label{eq:rollout}
+  Q(D_t, v) = r\big( \textsc{Complete}_{\phi^-}(D_t \cup \{v\}, B) \big),
+\end{equation}
+where \textsc{Complete} applies~\eqref{eq:greedy} with the frozen network until $B$ sensors are
+placed. This is the exact value of the action $v$ under the current network, with no bootstrapping
+and no learned value function. The network's own choice is always among the candidates, so the best
+candidate is at least as good as the greedy placement from $D_t$. This is the policy improvement
+property of rollout algorithms~\cite{bertsekas1997}.
+
+\paragraph{Candidates.}
+Scoring every free state at every step would cost $O(nB)$ oracle calls per episode. The candidates
+are therefore the $k$ states that the network scores highest and $k'$ random states. The random
+states add some exploration, so that the network does not get stuck in a local optimum.
+
+\paragraph{Walk.}
+For each problem the walk generates $B$ training samples, one per step. At each step it follows the
+best candidate with probability $1 - \beta$ and the network's own choice otherwise. Following the
+best candidate moves the training samples towards good placements. Following the network keeps the
+placements that the network itself would visit in the training data and adds some exploration.
+
+\paragraph{Targets and loss.}
+For a sample with the placement $D$, the rollout values $Q(D,v)$ of the candidates are standardised
+over $\mathcal{C}$ and turned into a target distribution with the temperature $T$,
+\begin{equation}\label{eq:target}
+  p(v) = \frac{\exp(z_v / T)}{\sum_{u \in \mathcal{C}} \exp(z_u / T)}, \qquad
+  z_v = \frac{Q(D,v) - \bar{Q}}{\mathrm{std}(Q)},
+\end{equation}
+where $\bar{Q}$ and $\mathrm{std}(Q)$ are taken over $\mathcal{C}$. The rewards of the candidates
+vary strongly between maps, depending on the difficulty and the size of the map. Standardising gives
+every sample a target of comparable sharpness, so that $T$ means the same on every map. It also
+means, however, that the network does not see the absolute improvement. If all candidates are
+nearly equally good, the standard deviation is small, and dividing by it turns a marginal
+difference into a sharp target. The worst of these cases are skipped by ignoring samples with
+$\mathrm{std}(Q) < \sigma_{\min} = 0.01$. The network is fitted with the listwise
+cross-entropy~\cite{cao2007}
+\begin{equation}\label{eq:loss}
+  \mathcal{L}(\phi) = -\sum_{v \in \mathcal{C}} p(v)\,
+  \log \frac{\exp q_\phi(v)}{\sum_{u \in \mathcal{C}} \exp q_\phi(u)},
+\end{equation}
+in which only the candidates take part. In words, the network is trained to rank the candidates in
+the same order as their rollout values, with the most weight on the best ones. The loss depends
+only on the differences between the scores of the candidates, which suits the task, since the
+network only has to rank them. The parameters are updated with AdamW~\cite{loshchilov2019}.
+
+\subsection{Placing sensors on a new map}\label{sec:inference}
+
+Once trained, the network places sensors on a new map with the greedy rule~\eqref{eq:greedy}, which
+takes $B$ forward passes and no oracle calls. Since the oracle is cheap, a small number $k$ of
+oracle calls can also be spent to improve on this placement. \emph{Rollout selection} uses the
+rollout values~\eqref{eq:rollout} from training, now with the trained network completing the
+placements. At every step the free states are tried in the order in which the network ranks them.
+Each candidate $v$ is added, the network completes the placement greedily, and the oracle scores the
+result, $Q(D_t, v)$. The sensor goes to the candidate with the highest value, and ties go to the
+candidate that the network ranks higher. The $k$ placements are spread evenly over the $B$ steps.
+The network's own choice is always tried first, so by the policy improvement property of
+Section~\ref{sec:training} the best reward found never decreases from step to step and is never
+below that of the greedy placement.
+
+%==================================================================================================
+\section{Experimental setup}\label{sec:setup}
+%==================================================================================================
+
+This section describes the environments, the test problems, the measures and the training runs that
+all later sections use.
+
+\subsection{Environments}\label{sec:environments}
+
+Apart from the benchmarks of earlier work in Section~\ref{sec:perf-bench}, the networks are trained
+and tested only on problems drawn from the distributions described here. The other results
+therefore say nothing about problems outside these distributions. The environments were chosen to
+test the method broadly, but any environment and set of parameters could be used. Each problem is
+generated in three steps. First the map is drawn, then the goal and the budget, and for the
+slippery environments finally the transition probabilities.
+
+First, the size of the map is drawn. The width and the height are drawn independently from a size
+distribution, and a third draw gives the depth of a cube (Table~\ref{tab:environments}). Walls are
+then placed with a randomised version of Kruskal's algorithm. The edges between neighbouring cells
+are visited in random order, and an edge that joins two regions that are not yet connected is kept
+open. The open edges therefore contain a random spanning tree, so every state can reach every
+other. Every remaining edge becomes a wall with the probability $p_{\mathrm{wall}}$. This parameter
+is drawn once per problem from $\mathcal{N}\left(0.45, 0.175^2\right)$ and clipped to $[0, 0.9]$,
+so that some maps become sparse while others stay open.
+
+Second, a single goal is drawn uniformly among the states, and the agent starts in a uniformly
+drawn non-goal state. The budget is set by a second parameter, $e_B$, which is drawn once per
+problem from $\mathcal{N}\left(0.5, 0.1^2\right)$. The budget is then
+$B = \mathrm{round}\left(n^{e_B}\right)$, clipped to $[1, n - 1]$, where $n$ is the number of
+states. The budget thus grows with the size of the map, while a wide range of budgets is still seen.
+Since $B$ grows only like $\sqrt{n}$, the number of sensors per state falls as the maps grow. On
+the maze test maps, $B/n$ falls from 0.37 on maps with at most 15 states to 0.13 on maps with 64
+states or more.
+
+Lastly, the slippery maps need one more step. The standard environments are deterministic, while
+the slippery versions add a chance that the intended move is not made. For every pair of a state
+$s$ and an action $a$, the probability of making the intended move is drawn from
+$\mathcal{N}\left(0.8, 0.1^2\right)$, truncated to $[0, 1]$. The remaining probability is split
+over the moves of the other actions, with weights drawn from a $\mathrm{Dirichlet}(1, \dots, 1)$
+distribution.
+
+\paragraph{Environment types.}
+The maze is a grid of the drawn width and height in which some edges are cut, and the cube is
+generated in the same way with an additional draw for its depth. The Delaunay maps do not share
+this structure. They consist of $n = wh$ points placed uniformly at random in the unit square and
+joined by their Delaunay triangulation, and $p_{\mathrm{wall}}$ then removes edges of the
+triangulation. The eight actions are the compass directions. At every point the neighbours are
+matched one-to-one to the directions so that the total angle between the bearing of a neighbour and
+its direction is as small as possible. A point therefore keeps at most eight edges, and a direction
+without a neighbour leaves the agent in place. The meaning of an action thus changes from point to
+point, and the degrees are irregular. Figure~\ref{fig:environments} shows one test problem of each
+type, and Table~\ref{tab:environments} gives summary statistics of the test maps.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/environments.pdf}
+  \caption{One test problem of each deterministic environment. The goal is green, and the sensors
+    are red. They are placed greedily by the network of Section~\ref{sec:performance}, which reads
+    all features, and $r$ is the reward of the placement. Thick lines are walls. The cube is drawn
+    layer by layer, and the triangles mark the cells from which the agent can move to the previous
+    layer ($\blacktriangle$) or to the next layer ($\blacktriangledown$). The slippery
+    environments use the same kinds of maps with random transition probabilities.}
+  \label{fig:environments}
+\end{figure}
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \begin{tabular}{l c c c}
+    \toprule
+    & maze & cube & Delaunay \\
+    \midrule
+    \multicolumn{4}{l}{\emph{Generator}} \\
+    actions & 4 & 6 & 8 \\
+    map & $w \times h$ grid & $w \times h \times d$ box & $n$ random points \\
+    size & $w, h \in \{1, \dots, 10\}$ & $w, h, d \in \{2, \dots, 5\}$ & $n = wh$ as for the maze \\
+    \midrule
+    \multicolumn{4}{l}{\emph{Test maps (1000 per environment)}} \\
+    states $n$, mean (median) & 30.6 (25) & 43.4 (40) & 30.6 (25) \\
+    states $n$, range & 2--100 & 8--125 & 2--100 \\
+    budget $B$, mean (range) & 5.6 (1--25) & 6.7 (2--30) & 5.6 (1--25) \\
+    sensors per state $B/n$, mean & 0.24 & 0.18 & 0.24 \\
+    $p_{\mathrm{wall}}$, mean (s.d.) & 0.45 (0.17) & 0.45 (0.17) & 0.45 (0.17) \\
+    degree, mean (maximum) & 2.48 (4) & 3.11 (6) & 3.50 (8) \\
+    connections removed$^{*}$ & 15\,\% & 24\,\% & 27\,\% \\
+    dead ends (degree 1) & 13\,\% & 5\,\% & 7\,\% \\
+    $\Cfull$, mean, deterministic & 4.20 & 3.83 & 2.91 \\
+    $\Cfull$, mean, slippery & 5.89 & 5.12 & 3.88 \\
+    enumerable problems$^{\dagger}$ & 30\,\% & 9\,\% & 30\,\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{The three families of environments and statistics of their 1000 test maps. The slippery
+    versions use the same generator apart from the transition probabilities, so only $\Cfull$ is
+    reported separately for them. $^{*}$Share of the connections between neighbouring cells (for
+    Delaunay maps, of the edges of the triangulation) that are walls. $^{\dagger}$Problems with at
+    most 1000 possible placements, on which every placement is evaluated
+    (Section~\ref{sec:perf-setup}).}
+  \label{tab:environments}
+\end{table}
+
+\paragraph{Why these environments.}
+The maze is the base case and the environment closest to the benchmarks of earlier
+work~\cite{konsta2024,zvizdenco2026}. The cube tests how well the method scales to a harder
+environment, with a third dimension and two more actions than the maze. The Delaunay maps remove
+the lattice structure altogether and test the method on irregular graphs. The slippery versions add
+random moves, so the agent can no longer rely on where its moves between two sensors take it.
+
+\subsection{Test problems and baselines}\label{sec:perf-setup}
+
+For each environment, 1000 test problems, each a map with a budget, were drawn from the training
+distribution of Section~\ref{sec:environments} with a separate random seed. All networks of an
+environment are tested on the same problems, so comparisons between networks are paired. The
+networks are tested with greedy placement and with rollout selection
+(Section~\ref{sec:inference}). Two random baselines put the results in context. The first is a
+single random placement. The second is the best of 50 random placements, which uses as many oracle
+calls as rollout selection with $k = 50$.
+
+To compare the network with the optimum, a best known placement is found for every test problem.
+On problems with at most 1000 possible placements, $\binom{n-1}{B} \le 1000$, every placement is
+evaluated, so the best known placement is the optimum (Section~\ref{sec:perf-exact}). On all other
+problems, 1000 distinct placements are evaluated, 800 proposed by the network and 200 drawn
+uniformly at random, and the best of them is the best known placement. Since most of these
+placements come from the network, the best known placement may share the network's blind spots, and
+ideally more placements would be drawn. Section~\ref{sec:perf-exact} discusses how reliable it is.
+Together with full observability, the best known placement $D_{\mathrm{best}}$ brackets the cost of
+the optimal placement $D^*$,
+\begin{equation}\label{eq:bracket}
+  \Cfull \;\le\; C(D^*) \;\le\; C(D_{\mathrm{best}}),
+  \qquad\text{and therefore}\qquad
+  r(D_{\mathrm{best}}) \;\le\; r(D^*) \;\le\; 1,
+\end{equation}
+where the lower bound on the cost follows from~\eqref{eq:lowerbound}.
+
+\paragraph{Oracle.}
+Every cost in the results is the oracle's cost $\hat{C}(D)$ (Section~\ref{sec:fsc}), so ``optimal''
+means optimal as the oracle scores placements. The problem solved is therefore the relaxed SSP of
+Definition~\ref{def:relaxed} with the oracle's costs. Section~\ref{sec:res-oracle} shows that these
+costs are within a few per cent of the best costs found for the same placements, and that they rank
+the placements of a map almost exactly as those costs do.
+
+\subsection{Measures}\label{sec:measures}
+
+The main measure is the reward~\eqref{eq:reward}, averaged over the test problems. Because the
+attainable reward differs between environments, two relative measures are reported as well. The
+first is the mean share $r / r_{\mathrm{best}}$ of the best known reward. The second is the share
+of the gap between a random placement and the best known placement that a method closes,
+\[
+  \frac{\bar{r}_{\mathrm{method}} - \bar{r}_{\mathrm{random}}}
+       {\bar{r}_{\mathrm{best}} - \bar{r}_{\mathrm{random}}},
+\]
+where the bars denote means over the test problems. Since the difficulty grows strongly with the
+size of the map, results are also given for maps with 2--15, 16--35, 36--63 and at least 64 states.
+
+\subsection{Training runs and hardware}\label{sec:training-runs}\label{sec:hardware}
+
+\paragraph{Implementation and hardware.}
+The controller and the oracle are implemented with NumPy and SciPy, with sparse LU factorisation by
+SuperLU, and the network is implemented in PyTorch. Training runs as batch jobs on the DTU HPC
+cluster, each on one node of the \texttt{gpuv100} queue with 8 CPU cores, one NVIDIA V100 GPU,
+1\,GB of memory per core and a time limit of 24 hours. Seven worker processes train controllers on
+the CPU cores, while the main process runs the frozen network on the GPU, builds the input features
+of the next placements and fits the network. The episodes of an iteration are collected
+concurrently and do not wait for one another, so the workers stay busy. A cache keyed by the map and
+the placement answers repeated oracle queries.
+
+\paragraph{Networks.}
+Every network is trained once, from a single random seed, so the variation between training runs is
+not measured (Section~\ref{sec:discussion}). Section~\ref{sec:performance} evaluates one network
+per environment that reads the full feature pool, which is the \emph{maximum} group of
+Section~\ref{sec:feature-eval}. These networks were trained for 20 iterations, or 30 on the slippery
+mazes and the slippery Delaunay maps. Two of the runs reached the time limit before they finished,
+the slippery cube after 19 of its 20 iterations and the slippery Delaunay maps after 26 of 30. They
+are evaluated with the network after the last completed iteration and marked with~$\dagger$.
+Section~\ref{sec:feature-eval} trains one network for each of six feature groups in each
+environment. Most of these runs were later continued to 30 iterations, as
+Section~\ref{sec:experiments} describes.
+
+%==================================================================================================
+\section{How far can the oracle be trusted?}\label{sec:res-oracle}
+%==================================================================================================
+
+The rest of the report takes the oracle's cost as the truth about a placement. The network is
+trained with it (Section~\ref{sec:training}) and evaluated with it
+(Sections~\ref{sec:performance} and~\ref{sec:feature-eval}). How far $\hat{C}(D)$ lies above $C(D)$
+is not known in advance, since the controller comes from a local optimisation
+(Section~\ref{sec:fsc-training}). To measure it, the controllers of about 1200 placements per
+environment were trained in several ways. The placements come from the first 200 of the 1000 test
+problems of each environment (Section~\ref{sec:perf-setup}), with five uniformly random placements
+and the greedy placement of the network of Section~\ref{sec:performance} for each problem. Every
+placement was scored in the following ways.
+\begin{itemize}
+  \item The oracle as it is used throughout, starting from uniform policies with all logits $0$.
+  \item Ten random restarts with the oracle's settings and logits drawn from $\mathcal{N}(0, 1)$.
+  \item A long run from the oracle's start, with four times the iterations and the patience and a
+        100 times smaller minimum improvement.
+  \item The oracle without pruning.
+  \item The best deterministic controller, found by enumeration, on placements with at most 4096
+        deterministic controllers ($|\Act|^{B+1}$).
+\end{itemize}
+Each of these is an upper bound on the same optimum, and the lowest of them, $C^*$, serves as the
+reference. The gap of a method is $\hat{C} / C^* - 1$. Table~\ref{tab:oracle} and
+Figure~\ref{fig:oracle} summarise the result.
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{l cccccc}
+    \toprule
+                      & maze & cube & Delaunay & \multicolumn{3}{c}{slippery} \\
+    \cmidrule(lr){5-7}
+                      &      &      &          & maze & cube & Delaunay \\
+    \midrule
+    placements                        & 1163 & 1200 & 1163 & 1163 & 1200 & 1161 \\
+    \midrule
+    oracle, mean gap                  & 1.05\,\% & 2.13\,\% & 2.87\,\% & 0.24\,\% & 0.34\,\% & 0.77\,\% \\
+    \quad median gap                  & 0.01\,\% & 0.05\,\% & 0.12\,\% & 0.00\,\% & 0.00\,\% & 0.01\,\% \\
+    \quad placements within 1\,\%     & 84\,\% & 70\,\% & 62\,\% & 95\,\% & 91\,\% & 83\,\% \\
+    one random restart, mean gap      & 5.58\,\% & 6.43\,\% & 7.77\,\% & 2.09\,\% & 1.62\,\% & 3.08\,\% \\
+    best of 10 restarts, mean gap     & 0.10\,\% & 0.06\,\% & 0.08\,\% & 0.01\,\% & 0.01\,\% & 0.03\,\% \\
+    long run, mean gap                & 0.89\,\% & 2.04\,\% & 2.68\,\% & 0.23\,\% & 0.32\,\% & 0.73\,\% \\
+    no pruning, mean gap              & 2.35\,\% & 3.42\,\% & 3.73\,\% & 0.45\,\% & 0.70\,\% & 1.16\,\% \\
+    \midrule
+    reward lost by the oracle         & 0.003 & 0.004 & 0.007 & 0.001 & 0.001 & 0.002 \\
+    same cheapest placement of a map  & 99.5\,\% & 99.5\,\% & 98.5\,\% & 100\,\% & 100\,\% & 99.0\,\% \\
+    Kendall's $\tau$ within a map     & 0.97 & 0.95 & 0.91 & 0.99 & 0.98 & 0.97 \\
+    \midrule
+    seconds per controller (oracle)   & 0.20 & 0.53 & 0.57 & 0.15 & 0.67 & 0.77 \\
+    \bottomrule
+  \end{tabular}
+  \caption{The oracle as a local optimiser, on 200 test problems per environment with five random
+    placements and the network's greedy placement each. The gap is $\hat{C} / C^* - 1$, where
+    $C^*$ is the lowest cost that any of the methods found. The reward lost is the mean of
+    $\Cfull / C^* - \Cfull / \hat{C}$. The two ranking rows compare the oracle's ordering of the
+    placements of a map with the ordering by $C^*$. The last row gives the training time of one
+    controller on one core.}
+  \label{tab:oracle}
+\end{table}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fsc_local_optimum_delaunay.png}
+  \caption{The oracle on Delaunay maps, the environment where it is furthest from $C^*$. (a) Share
+    of the placements within a gap of $C^*$, for the oracle, one random restart and the long run.
+    (b) Mean $C^* / \hat{C}$ of the best of $k$ random restarts, against the oracle's single run
+    (horizontal line). (c) The oracle's gap of every placement against the number of states.}
+  \label{fig:oracle}
+\end{figure}
+
+\paragraph{The oracle is close to the best known cost.}
+On at least half of the placements the oracle's cost is within 0.12\,\% of $C^*$. The mean gap is
+1--3\,\% in the deterministic environments and below 1\,\% in the slippery ones. It is largest on
+the Delaunay maps, which have the most actions, and in the deterministic environments it grows with
+the size of the map. For the reward this means little, since the oracle loses only 0.001--0.007 of
+$r$ on average against $C^*$.
+
+\paragraph{The remaining gap comes from local optima, not from stopping early.}
+A long run, which is about four to six times as expensive, lowers the mean gap by at most 0.2
+percentage points. Different starting policies, on the other hand, often end in different
+controllers. Only 11\,\% (Delaunay) to 61\,\% (slippery maze) of the placements have a single
+optimum among the oracle and its ten restarts. The uniform start that the oracle uses is a good one,
+about as good as the best of two random restarts. The best of ten restarts is within 0.1\,\% of
+$C^*$ on 92--99.5\,\% of the placements, so a more accurate oracle would cost about ten controllers
+per placement.
+
+\paragraph{Pruning matters.}
+Without pruning the mean gap is 1.3 to 2.2 times as large, and far fewer placements come within
+0.1\,\% of $C^*$.
+
+\paragraph{The rankings, which the network learns from, are almost unaffected.}
+The network learns only from how the oracle's rewards of the candidates compare with one another,
+not from their level (Section~\ref{sec:training}). Kendall's $\tau$ measures how well two orderings
+agree. It is 1 when they agree completely and 0 when they are unrelated. Within a map, the oracle's
+ordering of the placements agrees with the ordering by $C^*$ with a $\tau$ of 0.91--0.99, and the
+placement that the oracle finds cheapest is also the cheapest by $C^*$ on 98.5--100\,\% of the
+maps. The oracle is also more accurate on good placements than on random ones, and it
+underestimates the test rewards of the network by at most 0.006.
+
+\paragraph{Deterministic controllers are not enough.}
+In the deterministic environments, the best deterministic controller cannot reach the goal from
+every start on most of the placements where it was enumerated. This is the case for 552 of 677
+placements on mazes, 106 of 108 on cubes and 267 of 294 on Delaunay maps. With the last sensor as
+its only memory, a deterministic
+controller repeats the same action in every dark state until the next sensor, and it gets stuck as
+soon as that action leads into a wall. In the slippery environments, deterministic controllers
+always reach the goal, but their cost is typically 3.4 to 5.4 times that of the best controller.
+The stochastic controller is therefore essential. Appendix~\ref{app:sanity} describes further
+sanity checks of the oracle.
+
+%==================================================================================================
+\section{Performance on the rSSP}\label{sec:performance}
+%==================================================================================================
+
+This section answers the main research question, namely whether a graph neural network can learn
+to solve the rSSP. This is less straightforward to evaluate than in earlier work, because it is not
+obvious what a good solution is. In earlier work the budgets were large enough to aim for the fully
+observable optimum, which gave a natural benchmark. In this project the budgets are far too small to
+reach that optimum.
+
+The network is therefore compared with random placements, with the optimal placement on maps small
+enough to try every placement, and with the best of 1000 sampled placements on larger maps
+(Section~\ref{sec:perf-setup}). To see whether the method carries over to other kinds of maps, a
+separate network is trained and tested in each of the six environments.
+Section~\ref{sec:perf-overall} gives the overall results, and Sections~\ref{sec:perf-size}
+and~\ref{sec:perf-cost} look at the size of the map and at the cost of the method.
+Section~\ref{sec:perf-bench} then tests the maze network on the benchmarks of earlier work and
+compares it with the symbolic methods~\cite{konsta2024,zvizdenco2026}.
+
+\subsection{Overall results}\label{sec:perf-overall}
+
+Table~\ref{tab:perf-baselines} summarises the results, and Figure~\ref{fig:placements} in
+Section~\ref{sec:feat-interpretation} shows an example of the placements.
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.6pt}
+  \begin{tabular}{l ccccc cc cc}
+    \toprule
+    & \multicolumn{5}{c}{mean reward} & \multicolumn{2}{c}{\% of best known}
+    & \multicolumn{2}{c}{\% best found} \\
+    \cmidrule(lr){2-6}\cmidrule(lr){7-8}\cmidrule(lr){9-10}
+    environment & random & \begin{tabular}[b]{@{}c@{}}best of\\50 random\end{tabular} & greedy & rollout
+    & \begin{tabular}[b]{@{}c@{}}best\\known\end{tabular} & greedy & rollout & greedy & rollout \\
+    \midrule
+    maze                         & 0.419 & 0.589 & 0.668 & 0.706 & 0.711 & 92 & 99 & 37 & 71 \\
+    cube                         & 0.277 & 0.424 & 0.507 & 0.550 & 0.559 & 89 & 98 & 14 & 54 \\
+    Delaunay                     & 0.356 & 0.491 & 0.517 & 0.563 & 0.572 & 89 & 98 & 19 & 57 \\
+    \midrule
+    slippery maze                & 0.424 & 0.563 & 0.622 & 0.654 & 0.660 & 93 & 99 & 28 & 63 \\
+    slippery cube$^\dagger$      & 0.256 & 0.373 & 0.446 & 0.480 & 0.486 & 90 & 98 & 12 & 52 \\
+    slippery Delaunay$^\dagger$  & 0.328 & 0.436 & 0.456 & 0.496 & 0.503 & 89 & 98 & 15 & 57 \\
+    \bottomrule
+  \end{tabular}
+  \caption{The network against the baselines of Section~\ref{sec:perf-setup} on the 1000 test problems of
+    each environment. The table gives the mean reward (standard errors 0.004--0.008), the mean
+    share $r / r_{\mathrm{best}}$ of the best known reward, and the share of the problems on which
+    the method's placement is as good as the best known placement. On the enumerated problems of
+    Table~\ref{tab:exact}, the best known placement is the optimum. Rollout selection uses $k = 50$
+    placements. $^\dagger$Network after the last completed iteration (19 of 20 and 26 of 30),
+    since the run stopped at the time limit.}
+  \label{tab:perf-baselines}
+\end{table}
+
+In every environment the network places sensors much better than at random. Greedy placement
+raises the mean reward by 0.13--0.25 over a random placement, on mazes for example from 0.419 to
+0.668. A fairer baseline is the best of 50 random placements, which uses as many oracle calls as
+rollout selection. Rollout selection beats it by 0.06--0.13, and even greedy placement, which uses
+no oracle calls at all, beats it by 0.02--0.08. The margin is smallest on the Delaunay maps, where
+greedy placement is only about 0.02--0.03 above the best of 50 random placements. That the network
+beats random search shows that it has learned something useful, but not yet whether its placements
+are good.
+
+Whether the placements are good depends on how close they come to the optimal placement. The
+optimum is unknown, and the closest reference available is the best known placement. Greedy
+placement reaches on average 89--93\,\% of the best known reward, and rollout selection reaches
+98--99\,\%. After rollout selection, less than 0.01 of mean reward is therefore left to gain in
+every environment.
+
+\subsubsection{Problems with a known optimum}\label{sec:perf-exact}
+
+The comparison with the best known placement is only as reliable as that placement. On most
+problems it is the best of 1000 placements, 800 of which come from the network, so it may share the
+network's blind spots. A reference that does not depend on the network exists only for problems
+small enough to evaluate every placement. These are 301 of the 1000 test problems in the maze and
+Delaunay environments and 94 in the cube environments, all with at most 32 states. On these
+problems the best known placement is the optimum, as the oracle scores placements
+(Table~\ref{tab:exact}).
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{l cccccc}
+    \toprule
+                      & maze & cube & Delaunay & \multicolumn{3}{c}{slippery} \\
+    \cmidrule(lr){5-7}
+                      &      &      &          & maze & cube & Delaunay \\
+    \midrule
+    problems (largest $n$)     & 301 (32) & 94 (30) & 301 (32) & 301 (32) & 94 (30) & 301 (32) \\
+    \midrule
+    random placement           & 0.691 & 0.392 & 0.567 & 0.689 & 0.359 & 0.526 \\
+    best of 50 random          & 0.848 & 0.596 & 0.730 & 0.817 & 0.523 & 0.659 \\
+    network, greedy            & 0.865 & 0.623 & 0.718 & 0.827 & 0.535 & 0.644 \\
+    network, rollout selection & 0.876 & 0.652 & 0.749 & 0.839 & 0.561 & 0.674 \\
+    optimum                    & 0.877 & 0.655 & 0.753 & 0.840 & 0.564 & 0.678 \\
+    \midrule
+    greedy finds the optimum   & 79\,\% & 48\,\% & 53\,\% & 70\,\% & 40\,\% & 43\,\% \\
+    rollout finds the optimum  & 96\,\% & 88\,\% & 87\,\% & 93\,\% & 86\,\% & 85\,\% \\
+    best of 50 random finds it & 66\,\% & 29\,\% & 60\,\% & 62\,\% & 26\,\% & 55\,\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{The test problems with at most 1000 possible placements. Every placement was scored on them,
+    so the optimum is known, as the oracle scores placements. The table gives the mean reward of
+    the network, of the random baselines and of the optimum, and the share of the problems on which
+    a method finds an optimal placement.}
+  \label{tab:exact}
+\end{table}
+
+On these problems, greedy placement finds an optimal placement on 40--79\,\% of the problems, and
+its mean reward is 0.012--0.035 below the optimum. Rollout selection finds an optimal placement on
+85--96\,\% of the problems and comes within 0.004 of the optimal mean reward in every environment.
+These are also the easiest problems, however. The best of 50 random placements finds the optimum on
+26--66\,\% of them, since with at most 1000 possible placements, 50 random ones cover a good part
+of them.
+
+On the larger problems the network matches the best known placement less often. Greedy placement is
+as good as the best known placement on only 2--19\,\% of these problems and rollout selection on
+44--61\,\%, so the remaining placements of the 1000 improve on rollout selection in about half of
+the cases. Three observations suggest that the best known placement is nevertheless not far from
+optimal. The 50 or fewer placements of rollout selection already contain it on 52--71\,\% of all
+problems. The many further placements raise the mean reward by less than 0.01. On the larger
+problems, finally, a placement sampled from the network finds the best known placement on more than
+99\,\% of the problems, and a random placement on at most 2\,\%. Random search thus finds nothing
+that the network overlooks. None of this proves that the best known placement is optimal.
+Going from 50 to 1000 placements still helps on half of the larger problems, and 200 random
+placements cover only a tiny fraction of all placements of a large map. The shares of the best known
+reward, 89--93\,\% for greedy placement and 98--99\,\% for rollout selection, should therefore be
+read as best-case values.
+
+\subsection{Map size}\label{sec:perf-size}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/perf_size.pdf}
+  \caption{Mean reward on the test problems by number of states, for the two random baselines, the
+    network with greedy placement and with rollout selection ($k = 50$), and the best known
+    placement. In the maze and Delaunay environments the four groups hold 284, 355, 284 and 77
+    problems, and in the cube environments 56, 370, 408 and 166. $^\dagger$Network after the last
+    completed iteration.}
+  \label{fig:perf-size}
+\end{figure}
+
+The reward depends strongly on the size of the map (Figure~\ref{fig:perf-size}). On mazes, greedy
+placement reaches 0.90 on maps with at most 15 states but 0.46 on maps with 64 states or more. This
+mostly reflects the problem rather than the network. The budget grows only like $\sqrt{n}$, so
+larger maps get fewer sensors per state (Section~\ref{sec:environments}), and the best known reward
+falls almost as steeply, from 0.91 to 0.53.
+
+The network nevertheless loses ground as the maps grow. Its share of the best known reward falls
+from 95--99\,\% on maps with at most 15 states to 83--89\,\% on maps with 64 states or more. The share
+of the gap to a random placement that it closes falls from 0.78--0.94 to 0.72--0.82
+(Table~\ref{tab:closed}). Rollout selection closes about 0.95 or more of the gap in every size
+class. On the large maps the best known placement itself comes from network-guided search, however,
+so this only shows that more search with the same network gains little. How far the best known
+placements of the large maps are from the optimum is unknown. The two Delaunay environments have the
+lowest greedy share in every size class.
+
+The comparison with random search depends on size in the opposite way. On the smallest maps, the
+best of 50 random placements is about as good as greedy placement, and on the smallest Delaunay maps
+it is slightly better, with 0.769 against 0.757. About half of these problems have at most 50
+possible placements, so 50 random samples come close to trying all of them. As the number of
+placements grows combinatorially, random search falls behind, and on maps with 64 states or more
+greedy placement is 0.05--0.13 above it.
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \begin{tabular}{l cccc cccc}
+    \toprule
+                  & \multicolumn{4}{c}{greedy, by states $n$}
+                  & \multicolumn{4}{c}{rollout selection, by states $n$} \\
+    \cmidrule(lr){2-5} \cmidrule(lr){6-9}
+    environment       & 2--15 & 16--35 & 36--63 & 64+ & 2--15 & 16--35 & 36--63 & 64+ \\
+    \midrule
+    maze              & 0.94 & 0.84 & 0.83 & 0.79 & 1.00 & 0.98 & 0.97 & 0.96 \\
+    cube              & 0.92 & 0.82 & 0.80 & 0.81 & 0.99 & 0.98 & 0.96 & 0.95 \\
+    Delaunay          & 0.82 & 0.71 & 0.74 & 0.72 & 0.98 & 0.95 & 0.95 & 0.95 \\
+    slippery maze     & 0.92 & 0.84 & 0.82 & 0.79 & 0.99 & 0.98 & 0.97 & 0.96 \\
+    slippery cube     & 0.87 & 0.83 & 0.82 & 0.82 & 0.99 & 0.97 & 0.97 & 0.97 \\
+    slippery Delaunay & 0.78 & 0.68 & 0.75 & 0.74 & 0.97 & 0.95 & 0.96 & 0.97 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Share of the gap between a random and the best known placement that the network closes,
+    $(\bar r_{\text{method}} - \bar r_{\text{random}}) / (\bar r_{\text{best}} - \bar r_{\text{random}})$,
+    with means over the test problems of a size class. Rollout selection with $k = 50$.}
+  \label{tab:closed}
+\end{table}
+
+\subsection{Cost}\label{sec:perf-cost}
+
+\paragraph{Training.}
+The oracle dominates the cost, and collecting the samples takes more than 90\,\% of the training
+time. A 20-iteration run trains 0.5--0.7 million controllers, and about a third of the oracle
+queries are answered from the cache. The 20 iterations took 5.6 hours on mazes, 11.9 hours on
+Delaunay maps and 16.2 hours on cubes, and the 30 iterations on slippery mazes took 8.7 hours. The
+final evaluation adds about 1--3 hours to these times. The slippery cube and slippery Delaunay runs
+had used 22.1 and 23.7 hours when they were stopped. A controller costs a quarter to a third more on
+these maps than on their deterministic counterparts (Table~\ref{tab:oracle}), which explains why
+these two runs did not finish within the time limit.
+
+\paragraph{Inference.}
+A greedy placement takes 0.1--0.2 seconds per problem on a CPU, including the features. That is
+less than a single oracle call on the same problems, which takes 0.11--0.43 seconds (medians over
+every tenth test problem). Greedy placement therefore beats the best of 50 random placements at less
+than a fiftieth of its cost. Rollout selection with $k = 50$ adds at most 50 oracle calls, and on
+average only 34--44 per problem, since some placements are proposed more than once and small maps
+have fewer than 50 placements. It also adds 1.1--2.2 seconds of forward passes.
+
+\subsection{Benchmarks of earlier work}\label{sec:perf-bench}
+
+All results so far come from maps of the training distributions. The benchmarks
+of~\cite{konsta2024,zvizdenco2026} test the maze network on maps of other shapes and sizes, and they
+allow a direct comparison with the symbolic methods of earlier work.
+
+\paragraph{Benchmarks.}
+The benchmark models are lines L($k$) of $k$ states with the goal in the middle, $k \times k$ grids
+G($k$) with the goal in the bottom-right corner, and comb-shaped mazes M($k$). A comb-shaped maze has
+a corridor of $k$ states with three branches below its two ends and its middle, and the goal at the
+end of the middle branch~\cite{zvizdenco2026}. All moves are deterministic. Every SSP instance
+(Definition~\ref{def:ssp}) uses the smallest budget $B$ at which positional strategies keep the fully
+observable cost $\Cfull$, together with one of three thresholds, $\le 2\Cfull$, $\le \Cfull$ or
+$< \Cfull$. By~\eqref{eq:lowerbound} no placement can meet the last of them. Zvizdenco and
+Bosquetti~\cite{zvizdenco2026} report solving times for positional randomised strategies on L(61),
+G(6) and M(15) and for positional deterministic strategies on L(7), L(193), G(15) and M(49). They
+report the times of the original SMT encoding of~\cite{konsta2024} and of their improved encoding,
+with a time-out of three minutes.
+
+\paragraph{Setup.}
+The seven models were built as maps for the network from the benchmark configurations
+of~\cite{zvizdenco2026}. On each map $\Cfull$ equals the middle threshold of~\cite{zvizdenco2026},
+which confirms that the maps match the original models. The maze network of this section placed
+the $B$ sensors greedily (Section~\ref{sec:selection}), in the version saved at the iteration with
+the best greedy reward during training, and the oracle scored the placement once. The placement
+meets a threshold if the oracle's cost does, and the reported time covers both the placement and
+the oracle.
+
+\paragraph{Comparability.}
+Two differences matter for the comparison. First, the controller is not a positional strategy. A
+placement whose controller meets a threshold therefore answers the instance for the relaxed SSP and
+not for the SSP (Section~\ref{sec:relaxed}). On these models, however, every instance has the same
+answer for both problems. The sensors of an optimal positional strategy lie on one side of the goal
+on a line, in the right column above the goal in a grid, and in the corridor and the middle branch
+of a maze. With these sensors, an agent that starts in a dark state repeats one action until it
+reaches the goal or its first sensor, and after that it passes only sensors. The controller can
+therefore copy the positional strategy and reaches $\Cfull$ as well. Second, the network can only
+meet a threshold and cannot show that no placement meets it. It misses the thresholds below
+$\Cfull$, as it must, while the symbolic methods prove that these instances have no solution.
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{l rrrr l rrr}
+    \toprule
+          &     &     &            &     &           & \multicolumn{3}{c}{time (s)} \\
+    \cmidrule(lr){7-9}
+    model & $n$ & $B$ & $\Cfull$ & $r$ & threshold & \cite{konsta2024} & \cite{zvizdenco2026} & network \\
+    \midrule
+    \multicolumn{9}{l}{\emph{positional randomised strategies}} \\
+    L(61)  &  61 & 30 & 15.50 & 0.998         & $\le 2\Cfull$ & t.o.  & 0.382  & 0.391 \\
+           &     &    &       &               & $\le \Cfull$  & 17.89 & 0.0215 & not met \\
+           &     &    &       &               & $< \Cfull$    & 30.20 & 0.0107 & not met \\
+    \addlinespace
+    G(6)   &  36 &  5 &  5.14 & 1.000         & $\le 2\Cfull$ & t.o.  & t.o.   & 0.148 \\
+           &     &    &       &               & $\le \Cfull$  & 16.67 & 0.183  & 0.148 \\
+           &     &    &       &               & $< \Cfull$    & 30.20 & 0.0102 & not met \\
+    \addlinespace
+    M(15)  &  36 & 21 & 12.40 & 0.961$^{*}$   & $\le 2\Cfull$ & t.o.  & t.o.   & 0.277 \\
+           &     &    &       &               & $\le \Cfull$  & 19.07 & 3.42   & not met \\
+           &     &    &       &               & $< \Cfull$    & 30.46 & 0.0099 & not met \\
+    \midrule
+    \multicolumn{9}{l}{\emph{positional deterministic strategies}} \\
+    L(7)   &   7 &  3 &  2.00 & 1.000         & $\le 2\Cfull$ & 0.086 & 0.0051 & 0.0328 \\
+           &     &    &       &               & $\le \Cfull$  & 0.087 & 0.0048 & 0.0328 \\
+           &     &    &       &               & $< \Cfull$    & 0.123 & 0.0048 & not met \\
+    \addlinespace
+    L(193) & 193 & 96 & 48.50 & 0.998         & $\le 2\Cfull$ & t.o.  & 0.0206 & 1.74 \\
+           &     &    &       &               & $\le \Cfull$  & 20.53 & 0.0208 & not met \\
+           &     &    &       &               & $< \Cfull$    & 30.41 & 0.0184 & not met \\
+    \addlinespace
+    G(15)  & 225 & 14 & 14.06 & 1.000         & $\le 2\Cfull$ & t.o.  & 0.0415 & 1.70 \\
+           &     &    &       &               & $\le \Cfull$  & 20.20 & 0.0413 & 1.70 \\
+           &     &    &       &               & $< \Cfull$    & 30.80 & 0.0375 & not met \\
+    \addlinespace
+    M(49)  & 121 & 72 & 41.30 & 0.983$^{*}$   & $\le 2\Cfull$ & t.o.  & 0.0226 & 1.08 \\
+           &     &    &       &               & $\le \Cfull$  & 20.35 & 0.0213 & not met \\
+           &     &    &       &               & $< \Cfull$    & 30.33 & 0.0197 & not met \\
+    \bottomrule
+  \end{tabular}
+  \caption{The SSP benchmarks of~\cite{konsta2024,zvizdenco2026}. The table gives the number of states
+    $n$, the budget $B$, the optimal cost under full observability $\Cfull$, the reward $r$ of the
+    maze network's greedy placement, and the time to decide each threshold. The times of the
+    original SMT encoding of~\cite{konsta2024} and of the improved encoding of~\cite{zvizdenco2026}
+    are as reported in~\cite{zvizdenco2026}, with a time-out (t.o.) of three minutes. The network's
+    time covers placing the sensors and scoring the placement with the oracle, and it is given if
+    the placement meets the threshold. The three sets of times come from different machines.
+    $^{*}$The trained controller is randomised. On the other models it is deterministic.}
+  \label{tab:bench}
+\end{table}
+
+\paragraph{Results.}
+Table~\ref{tab:bench} gives the results. The network meets the threshold $2\Cfull$ on all seven
+models in 0.03--1.7\,s. This includes G(6) and M(15) with randomised strategies, on which both
+symbolic methods time out. On L(7), G(6) and G(15) its placement reaches $\Cfull$, so it also meets
+the threshold $\Cfull$. On the other four models it does not. On the two long lines the cost is
+0.2\,\% above $\Cfull$, which is two steps in total over the 60 starting states of L(61) and 18 over
+the 192 of L(193). On M(15) and M(49) the cost is 4.0\,\% and 1.7\,\% above $\Cfull$. Since $\Cfull$
+can be reached on every model, these four misses are caused by the network's placement or by the
+oracle, not by the class of controllers. On the lines and grids the trained controller is
+deterministic, and on the mazes it is randomised.
+
+\paragraph{Speed.}
+On every instance that both solve, the network is faster than the original encoding
+of~\cite{konsta2024}. That encoding times out on six of the seven thresholds $2\Cfull$, and it needs
+16.7 and 20.2\,s for the threshold $\Cfull$ on G(6) and G(15), against 0.15 and 1.7\,s for the
+network. The improved encoding of~\cite{zvizdenco2026} is about as fast as the network on the two
+randomised instances that both decide, with 0.38 against 0.39\,s on L(61) and 0.18 against 0.15\,s
+on G(6). On the deterministic instances it is up to two orders of magnitude faster, with
+0.005--0.04\,s against 0.03--1.7\,s. It also decides every instance that the network misses. Since
+the times come from different machines, only their orders of magnitude can be compared.
+
+\paragraph{What the benchmarks show.}
+The benchmarks are the setting that the symbolic methods were built for, not the setting of this
+project. Their budgets are the smallest that keep $\Cfull$, with 0.43--0.60 sensors per state on the
+lines and mazes against 0.24 on average on the maze test maps. In that setting the improved symbolic
+method is exact and in most cases faster. The network is clearly ahead only on the thresholds
+$2\Cfull$ of G(6) and M(15), where both symbolic methods time out. What the benchmarks do show is
+that the network carries over to maps it was not trained on. It was trained on random mazes of at
+most 100 states with about $\sqrt{n}$ sensors. It still finds optimal placements on both grids, the
+larger of which has 225 states, and on L(7), and it reaches rewards of 0.96--0.998 on the other
+lines and on the mazes, which have up to 193 states. Budgets below the minimal one are the setting of
+this project, and the symbolic methods are reported to time out frequently there~\cite{zvizdenco2026}.
+The benchmarks do not cover such budgets, so there is no comparison for them.
+
+\subsection{Summary}\label{sec:perf-summary}
+
+Within the training distributions, the answer to the main research question is yes. In all six
+environments the network places sensors on new maps much better than at random, and without a
+single oracle call it beats the best of 50 random placements scored by the oracle. With at most 50
+oracle calls, rollout selection comes within 1--2\,\% of the best known placement on average. On the
+small maps, where the optimum is known, it finds an optimal placement on 85--96\,\% of the problems.
+The method carries over unchanged from mazes to cubes, irregular Delaunay maps and the slippery
+versions of all three. The problems differ in difficulty, but the network reaches 89--93\,\% of the
+best known reward in every environment, with and without slip. The network is weakest on the
+largest maps, where greedy placement reaches 83--89\,\% of the best known reward, and how far the best
+known placements are from the optimum there is unknown. All of these numbers rest on the oracle,
+whose costs are within a few per cent of the best costs found for the same placements and which
+ranks placements almost exactly as those costs do (Section~\ref{sec:res-oracle}). Outside the
+training distributions, on the benchmarks of~\cite{konsta2024,zvizdenco2026} with up to 225
+states, the maze network finds optimal placements on both grids and on the shortest line and reaches
+rewards of 0.96--0.998 on the other lines and the mazes. At those budgets, however, the improved
+symbolic method of~\cite{zvizdenco2026} is exact and in most cases faster
+(Section~\ref{sec:perf-bench}). No other maps outside the training distributions have been tested.
+
+%==================================================================================================
+\section{Feature evaluation}\label{sec:feature-eval}
+%==================================================================================================
+
+Section~\ref{sec:performance} used networks that read every feature of the pool. This section turns
+to the first sub-question of Section~\ref{sec:intro}, which asks which of these features the network
+actually needs. The pool was put together by intuition (Section~\ref{sec:features}), and its most
+expensive part, the FSC drift, needs a trained controller for every map. The question is studied by
+comparing six groups of features of increasing size in all six environments. The networks are
+trained with the scheme of Section~\ref{sec:training} and tested in the same way as in
+Section~\ref{sec:perf-setup}.
+
+%--------------------------------------------------------------------------------------------------
+\subsection{Experimental design}\label{sec:experiments}
+%--------------------------------------------------------------------------------------------------
+Removing one feature at a time cannot detect features that can replace each other, since the
+network can then fall back on the feature that is left. The experiment therefore compares six
+\emph{feature groups} of increasing size, from the bare problem description to every feature
+available (Table~\ref{tab:groups}). The groups are chosen so that each comparison isolates one kind
+of information.
+\begin{itemize}
+  \item \emph{Minimum} against \emph{basic} tests the explicit distance to the sensors that are
+        already placed.
+  \item \emph{Basic} against \emph{extensive} and \emph{atomic} tests knowledge of the solution
+        under full observability. Both groups add the optimal cost $v^*$ of every state.
+        \emph{Extensive} also adds return probabilities, which describe the structure of the map
+        around a state, and \emph{atomic} adds the optimal actions on which~\cite{zvizdenco2026}
+        build their heuristics.
+  \item \emph{Extensive} against \emph{drift} tests a description of where an agent without any
+        information ends up.
+  \item \emph{Drift} against \emph{maximum} tests everything that remains, most notably the
+        features that require a trained controller.
+\end{itemize}
+Only \emph{maximum} contains the FSC drift, so for all other groups the controller without sensors
+is never trained.
+
+One network is trained for each group in each environment, which gives 36 networks in total. All of
+them were trained for 30 iterations, except the six maze networks, which were trained for 20. In the
+cube, Delaunay, slippery cube and slippery Delaunay environments, the runs were first stopped
+earlier, either after 20 iterations or at the 24-hour time limit of the cluster. They were later
+continued to 30 iterations with a constant learning rate. As Section~\ref{sec:res-exp2} shows, the
+networks had mostly converged before that, so the different numbers of iterations matter little.
+The \emph{maximum} networks are the networks of Section~\ref{sec:performance}, trained for longer in
+these four environments. On the same test problems, their greedy reward differs from the one in
+Table~\ref{tab:perf-baselines} by at most 0.004.
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{l X c}
+    \toprule
+    group & features the network reads & node columns \\
+    \midrule
+    minimum   & goal, sensor and sensors left, and the edge transition probabilities & 3 \\
+    basic     & minimum $+$ sensors left as a fraction of $B$, distance to the nearest sensor
+                (relative and log) & 6 \\
+    extensive & basic $+$ optimal cost $v^*$ (relative and log), return probabilities & 18 \\
+    atomic    & basic $+$ $v^*$, optimal actions and atomic distinguishability
+                groups~\cite{zvizdenco2026} & 18 \\
+    drift     & extensive $+$ pure-drift features & 32 \\
+    maximum   & every feature of Section~\ref{sec:features}, including the FSC drift, the shape
+                features, the edge-direction features and all six extra features & 68 \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The feature groups. The column counts are those of a maze. With six actions,
+    \emph{drift} has 38 and \emph{maximum} 74 node columns, and with eight actions they have 44 and
+    80. All groups read the six transition-probability edge features, and only \emph{maximum} reads
+    the two edge-direction features. Five of the columns of \emph{maximum}, the uniform drift, are
+    switched off and always zero.}
+  \label{tab:groups}
+\end{table}
+
+\paragraph{Judging differences.}
+All networks of an environment are tested on the same 1000 problems. The standard error of a single
+mean reward, about 0.006--0.009, mostly reflects how different the problems are, so it is the wrong
+yardstick for the difference between two networks. In the cube and Delaunay environments, with and
+without slip, the reward on every single problem was stored, so two networks can be compared
+problem by problem. Taking the difference on each problem before averaging removes most of the
+variation between problems, and the standard error of such a paired difference is only
+0.0014--0.003 for greedy placement and at most 0.0013 for rollout selection. Differences of more
+than about 0.01 are therefore not caused by the choice of test problems. They can still be caused by
+the training itself. Every network was trained only once, from a single random seed, so the
+variation between training runs cannot be measured. A rough idea of its size comes from the cube and
+Delaunay networks, whose greedy reward changed by up to 0.012 when they were trained for ten more
+iterations (Section~\ref{sec:res-exp2}). A difference between groups is therefore only taken as real
+if it is clearly larger than this and appears in every environment, since the six environments are
+trained independently of each other. Differences of less than about 0.02 between two single
+networks are not interpreted.
+
+%--------------------------------------------------------------------------------------------------
+\subsection{Feature groups across environments}\label{sec:res-exp2}
+%--------------------------------------------------------------------------------------------------
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \begin{tabular}{l cc cc cc}
+    \toprule
+          & \multicolumn{2}{c}{maze} & \multicolumn{2}{c}{cube} & \multicolumn{2}{c}{Delaunay} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+    group & greedy & rollout & greedy & rollout & greedy & rollout \\
+    \midrule
+    \emph{minimum}   & 0.580 & 0.678 & 0.423 & 0.528 & 0.461 & 0.545 \\
+    \emph{basic}     & 0.578 & 0.677 & 0.438 & 0.532 & 0.458 & 0.545 \\
+    \emph{extensive} & 0.587 & 0.685 & 0.442 & 0.535 & 0.463 & 0.546 \\
+    \addlinespace
+    \emph{atomic}    & 0.670 & 0.705 & 0.506 & 0.552 & 0.503 & 0.560 \\
+    \emph{drift}     & 0.653 & 0.703 & 0.501 & 0.554 & 0.496 & 0.560 \\
+    \emph{maximum}   & 0.668 & 0.707 & 0.507 & 0.552 & 0.515 & 0.564 \\
+    \midrule
+          & \multicolumn{2}{c}{slippery maze} & \multicolumn{2}{c}{slippery cube}
+          & \multicolumn{2}{c}{slippery Delaunay} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+    group & greedy & rollout & greedy & rollout & greedy & rollout \\
+    \midrule
+    \emph{minimum}   & 0.567 & 0.642 & 0.398 & 0.470 & 0.427 & 0.490 \\
+    \emph{basic}     & 0.570 & 0.642 & 0.405 & 0.472 & 0.423 & 0.490 \\
+    \emph{extensive} & 0.579 & 0.646 & 0.411 & 0.473 & 0.433 & 0.490 \\
+    \addlinespace
+    \emph{atomic}    & 0.625 & 0.656 & 0.443 & 0.481 & 0.453 & 0.495 \\
+    \emph{drift}     & 0.582 & 0.647 & 0.398 & 0.471 & 0.429 & 0.491 \\
+    \emph{maximum}   & 0.622 & 0.656 & 0.442 & 0.481 & 0.456 & 0.497 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Mean reward on the 1000 test problems of each environment, for greedy placement and for
+    rollout selection with $k = 100$. Every cell comes from a single network. The networks were
+    trained for 30 iterations, apart from the maze networks, which were trained for 20. The
+    standard error of a single mean is 0.006--0.009, but all networks of an environment are tested
+    on the same problems, so differences between them are judged as described in
+    Section~\ref{sec:experiments}.}
+  \label{tab:exp2}
+\end{table}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics{figures/exp2_final.pdf}
+  \caption{The numbers of Table~\ref{tab:exp2}. Filled markers show greedy placement and open
+    markers show rollout selection with $k = 100$. The length of a bar is what 100 oracle calls per
+    problem add to the network's own placement. The horizontal axes differ between the panels.}
+  \label{fig:exp2-final}
+\end{figure}
+
+Table~\ref{tab:exp2} and Figure~\ref{fig:exp2-final} give the final test rewards of the six feature
+groups in all six environments.
+
+\paragraph{Two tiers.}
+In every environment the groups fall into two clearly separated tiers. \emph{Minimum}, \emph{basic}
+and \emph{extensive} form the lower tier, and their greedy rewards lie within 0.02 of one another.
+\emph{Atomic} and \emph{maximum} form the upper tier and lie 0.03--0.09 above the lower tier on
+average. The gap is about 0.09 on mazes, 0.07 on cubes, 0.05 on Delaunay maps and slippery mazes,
+0.04 on slippery cubes and 0.03 on slippery Delaunay maps. In every environment, the gap between the
+best network of the lower tier and the worst network of the upper tier is at least twice as large as
+the largest difference within a tier. The same split appears in all six environments, which were
+trained independently of each other, so it is unlikely to be an accident of the single seed.
+\emph{Drift} belongs to the upper tier on the deterministic maps and to the lower tier on the
+slippery ones, as discussed below.
+
+\paragraph{How large is the difference?}
+The tiers are clearly separated, but the difference between them is moderate. It is 0.03--0.09 in
+mean reward with greedy placement and only 0.01--0.03 with rollout selection. Measured against the
+mean reward of the best known placements (Table~\ref{tab:perf-baselines}), the lower tier reaches
+76--88\,\% with greedy placement and the upper tier 88--95\,\%. Within each environment the upper
+tier is on average 5 to 13 percentage points ahead. How good either tier is depends on the true
+optimum, which
+is unknown on most maps (Section~\ref{sec:perf-exact}). If the best known placements are close to
+optimal, the upper-tier networks are very good, and the lower tier gives up a noticeable part of the
+attainable reward. If the true optimum lies well above the best known placements, both tiers are
+mediocre, and the difference between them matters less than how far both are from the optimum.
+
+\paragraph{What does not help.}
+The explicit distance to the nearest sensor (\emph{minimum} $\to$ \emph{basic}) changes the greedy
+reward by less than 0.01 in five environments and by 0.014 on cubes, and the direction of the change
+varies. The optimal cost $v^*$ together with the return probabilities (\emph{basic} $\to$
+\emph{extensive}) adds 0.005--0.010. This small gain appears in every environment, so these features
+may help a little, but with one network per group a difference of this size cannot be confirmed.
+Everything that \emph{maximum} has beyond \emph{atomic} adds nothing. On a maze these are 50 further
+columns, including both kinds of drift, the shape features and the remaining extra features. The two
+groups differ by 0.003 or less in five environments. On Delaunay maps \emph{maximum} is 0.012 above
+\emph{atomic}, which is within the range of the differences inside the lower tier, so it is not read
+as an effect.
+
+\paragraph{What helps.}
+The step from the lower to the upper tier can be made by two different additions. \emph{Atomic}
+differs from \emph{extensive} by replacing the return probabilities with the optimal-action
+signature and the two group fractions of~\cite{zvizdenco2026}. \emph{Drift} differs from
+\emph{extensive} by adding the pure-drift features. In the three deterministic environments either
+addition is enough. On cubes and Delaunay maps \emph{drift} is within 0.007 of \emph{atomic}, and on
+mazes it is 0.017 below \emph{atomic} but was still improving when its run ended
+(Figure~\ref{fig:exp2-curves}).
+
+\paragraph{Slip separates the two.}
+On slippery maps the picture changes, because there the drift features no longer help. In all three
+slippery environments \emph{drift} falls back to the level of \emph{extensive}, with 0.582 against
+0.579 on slippery mazes, 0.398 against 0.411 on slippery cubes and 0.429 against 0.433 on slippery
+Delaunay maps. \emph{Atomic} and \emph{maximum} keep their lead over \emph{extensive}, by 0.04--0.05
+on slippery mazes, 0.03 on slippery cubes and 0.02 on slippery Delaunay maps. Slip also shrinks the
+gap between the tiers. In each family of maps the gap is roughly half as large with slip as without
+it, with 0.05 instead of 0.09 for mazes, 0.04 instead of 0.07 for cubes and 0.03 instead of 0.05
+for Delaunay maps.
+
+\paragraph{Map size.}
+Where the better features pay off depends on the environment (Table~\ref{tab:bysize}). On mazes the
+greedy reward of \emph{maximum} is 0.03 above that of \emph{minimum} on the smallest maps and 0.11
+above it in each of the three larger size classes. On slippery mazes the gain is 0.03 on the
+smallest maps and 0.06--0.07 on the larger ones, and on slippery cubes it is 0.02 and 0.04--0.05. On
+a small map almost any reasonable placement is good, so there is little to gain there. On cubes the
+gain grows only mildly with the size, from 0.06 to 0.08--0.09. On Delaunay maps it is about the same
+in every size class, 0.04--0.06 without slip and 0.03--0.04 with slip.
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \begin{tabular}{ll cccc cccc}
+    \toprule
+                &       & \multicolumn{4}{c}{greedy, by states $n$}
+                        & \multicolumn{4}{c}{rollout selection, by states $n$} \\
+    \cmidrule(lr){3-6} \cmidrule(lr){7-10}
+    environment & group & 2--15 & 16--35 & 36--63 & 64+ & 2--15 & 16--35 & 36--63 & 64+ \\
+    \midrule
+    maze              & \emph{minimum} & 0.862 & 0.527 & 0.427 & 0.343 & 0.901 & 0.650 & 0.547 & 0.465 \\
+                      & \emph{maximum} & 0.896 & 0.635 & 0.540 & 0.457 & 0.906 & 0.680 & 0.592 & 0.520 \\
+    \addlinespace
+    cube              & \emph{minimum} & 0.657 & 0.495 & 0.375 & 0.303 & 0.739 & 0.602 & 0.485 & 0.400 \\
+                      & \emph{maximum} & 0.721 & 0.575 & 0.465 & 0.388 & 0.743 & 0.619 & 0.511 & 0.442 \\
+    \addlinespace
+    Delaunay          & \emph{minimum} & 0.704 & 0.412 & 0.329 & 0.282 & 0.777 & 0.507 & 0.409 & 0.367 \\
+                      & \emph{maximum} & 0.757 & 0.471 & 0.381 & 0.322 & 0.789 & 0.528 & 0.436 & 0.376 \\
+    \addlinespace
+    slippery maze     & \emph{minimum} & 0.832 & 0.520 & 0.422 & 0.350 & 0.865 & 0.611 & 0.511 & 0.447 \\
+                      & \emph{maximum} & 0.859 & 0.587 & 0.485 & 0.420 & 0.870 & 0.625 & 0.530 & 0.472 \\
+    \addlinespace
+    slippery cube     & \emph{minimum} & 0.586 & 0.453 & 0.360 & 0.303 & 0.639 & 0.530 & 0.433 & 0.371 \\
+                      & \emph{maximum} & 0.606 & 0.502 & 0.405 & 0.345 & 0.640 & 0.540 & 0.445 & 0.386 \\
+    \addlinespace
+    slippery Delaunay & \emph{minimum} & 0.640 & 0.381 & 0.314 & 0.263 & 0.703 & 0.449 & 0.373 & 0.323 \\
+                      & \emph{maximum} & 0.675 & 0.408 & 0.340 & 0.293 & 0.710 & 0.456 & 0.381 & 0.333 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Mean test reward by map size for the smallest and the largest feature group, for greedy
+    placement and for rollout selection with $k = 100$. In the maze and Delaunay environments the
+    four size classes hold 284, 355, 284 and 77 problems. In the cube environments they hold 56, 370,
+    408 and 166 problems. The counts are the same with and without slip.}
+  \label{tab:bysize}
+\end{table}
+
+\paragraph{Training length.}
+The upper tier also learns faster (Figure~\ref{fig:exp2-curves}). The \emph{maximum} networks come
+within about 0.01 of their final level after two to six iterations and the \emph{atomic} networks
+after four to eleven. The lower tier usually needs 10 to 20 iterations. After that the curves are
+nearly flat, and the gap between the tiers stays about the same. Ten more iterations also made no
+difference on the full test set. When the cube and Delaunay networks were trained from 20 to 30
+iterations, their greedy reward on the 1000 test problems changed by between $-0.012$ and $+0.003$,
+with no tendency to rise. Their reward with rollout selection changed by at most 0.002. The gap
+between the tiers is therefore not a result of too short training. Only on mazes, where the runs
+ended after 20 iterations, were some networks still improving slowly at the end, most clearly
+\emph{drift}.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics{figures/exp2_curves.pdf}
+  \caption{Greedy reward on the first 100 test problems after every iteration, for each environment
+    and feature group. The maze networks were trained for 20 iterations and all others for 30. The
+    vertical axes differ between the panels. The levels are not comparable with
+    Table~\ref{tab:exp2}, which uses all 1000 test problems.}
+  \label{fig:exp2-curves}
+\end{figure}
+
+\paragraph{Features and search.}
+Rollout selection narrows the gap between the tiers but does not close it. With 100 oracle calls
+per problem, the upper-tier networks gain 0.03--0.06 and the lower-tier networks 0.06--0.11. On
+mazes, for example, the six groups span 0.092 in greedy reward but only 0.030 with rollout
+selection. Even so, in every environment each upper-tier network with rollout selection is above
+every lower-tier network with rollout selection. Search and features can thus partly replace each
+other. In every environment the \emph{minimum} network with 100 oracle calls beats the \emph{atomic}
+network without any, by 0.008 on mazes and by 0.017--0.042 in the other environments. The lower tier
+gains more from the search because its first choice is less often the best candidate
+(Table~\ref{tab:top1}). The first choice of a lower-tier network is the best of the candidates tried
+in 61--69\,\% of the steps, against 68--82\,\% for the upper tier, and within each environment the
+upper tier has the higher share.
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \begin{tabular}{l cc cc cc}
+    \toprule
+          & \multicolumn{2}{c}{maze} & \multicolumn{2}{c}{cube} & \multicolumn{2}{c}{Delaunay} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+    group & top-1 & rank & top-1 & rank & top-1 & rank \\
+    \midrule
+    \emph{minimum}   & 0.68 & 3.9 & 0.65 & 4.5 & 0.61 & 4.7 \\
+    \emph{basic}     & 0.67 & 4.0 & 0.67 & 4.2 & 0.61 & 4.7 \\
+    \emph{extensive} & 0.69 & 3.7 & 0.68 & 4.0 & 0.62 & 4.4 \\
+    \addlinespace
+    \emph{atomic}    & 0.82 & 2.7 & 0.77 & 3.2 & 0.68 & 3.8 \\
+    \emph{drift}     & 0.79 & 2.8 & 0.76 & 3.0 & 0.68 & 3.7 \\
+    \emph{maximum}   & 0.81 & 2.6 & 0.77 & 2.9 & 0.72 & 3.4 \\
+    \midrule
+          & \multicolumn{2}{c}{slippery maze} & \multicolumn{2}{c}{slippery cube}
+          & \multicolumn{2}{c}{slippery Delaunay} \\
+    \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+    group & top-1 & rank & top-1 & rank & top-1 & rank \\
+    \midrule
+    \emph{minimum}   & 0.67 & 3.9 & 0.68 & 4.2 & 0.63 & 4.2 \\
+    \emph{basic}     & 0.66 & 3.9 & 0.67 & 4.0 & 0.63 & 4.2 \\
+    \emph{extensive} & 0.69 & 3.6 & 0.69 & 3.8 & 0.64 & 4.3 \\
+    \addlinespace
+    \emph{atomic}    & 0.77 & 3.0 & 0.74 & 3.3 & 0.69 & 3.8 \\
+    \emph{drift}     & 0.69 & 3.5 & 0.66 & 4.0 & 0.64 & 3.9 \\
+    \emph{maximum}   & 0.75 & 2.9 & 0.75 & 3.0 & 0.68 & 3.4 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Rollout selection with $k = 100$ on the test problems. The column top-1 gives the share
+    of the steps at which the network's first choice was the best of the candidates tried. The
+    column rank gives the mean rank that the network gave to the best candidate.}
+  \label{tab:top1}
+\end{table}
+
+%--------------------------------------------------------------------------------------------------
+\subsection{What the upper tier has in common}\label{sec:feat-interpretation}
+%--------------------------------------------------------------------------------------------------
+
+The split into two tiers has a simple structural reading. The three lower groups contain no feature
+that is indexed by an \emph{action}. They describe states and edges, but nothing tells the network
+which action moves the agent along which edge. The two additions that lift a network into the upper
+tier are exactly the two per-action families, the optimal-action signature in \emph{atomic} and the
+per-action drift in \emph{drift}.
+
+This matters because of how the controller works, as Section~\ref{sec:features} anticipated.
+Between two sensors the agent applies the same
+action distribution in every dark state it passes (Section~\ref{sec:relaxed}). A sensor is therefore
+valuable where the right action changes, and wasted inside a region where the same action is right
+everywhere. Whether two neighbouring states want the same action is not a property of the undirected
+graph that the network sees. A corridor that runs straight and one that turns look the same to
+message passing unless some feature carries the direction. The optimal-action signature states the
+direction directly, and the pure drift does so indirectly, by tracing where each fixed action leads.
+
+Figure~\ref{fig:placements} shows an example on one test maze with 40 states and six sensors. The
+\emph{minimum} network places all six sensors within two cells of the goal. The \emph{atomic}
+network and the best known placement keep four sensors near the goal but move two of them to the
+far left of the map, where the routes to the goal turn into the corridor that leads there. Both
+reach a clearly higher reward. On this map the two networks differ by about as much as they do on
+average over the maze test problems.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/placements.pdf}
+  \caption{Four placements of $B = 6$ sensors on one test maze with 40 states. The goal is green,
+    the sensors are red, and thick lines are walls. Grey arrows show the optimal action under full
+    observability in the states where it is unique, and $r$ is the reward of the placement. The
+    random placement is drawn uniformly, the two networks place their sensors greedily, and the
+    best known placement is the best of 1000 placements (Section~\ref{sec:perf-setup}).}
+  \label{fig:placements}
+\end{figure}
+
+The same reading explains why the two part ways under slip. The optimal-action signature is computed
+from the Bellman equations~\eqref{eq:bellman}, and it is as well defined for a stochastic map as for
+a deterministic one. The pure drift, in contrast, follows a single path for each start and action,
+and an agent that slips with a probability of about 0.2 in every step soon leaves that path. Slip may
+also explain why the gap between the tiers is smaller on slippery maps. When the agent often does
+not move in the direction it chose, knowing the right action is worth less. These explanations are
+plausible but have not been tested in isolation, for example by adding only per-action transition
+probabilities as edge features to \emph{extensive}.
+
+The FSC drift, the most expensive feature, does not help either. \emph{Maximum}, the only group that
+reads it, does no better than \emph{atomic} beyond the size of the differences within a tier. A
+possible reason is that the controller without sensors is a poor guide to controllers with sensors.
+Its single action distribution is a compromise over the whole map, whereas each node of a controller
+with sensors only has to serve the region behind its sensor.
+
+%--------------------------------------------------------------------------------------------------
+\subsection{Summary}\label{sec:feat-summary}
+%--------------------------------------------------------------------------------------------------
+
+The network needs to know which action is good where. In every environment, the feature groups
+without any per-action information form a lower tier, and adding the optimal actions of the fully
+observable problem (\emph{atomic} against \emph{basic}) raises the greedy reward by 0.03--0.09. No
+further feature improves on that, including the FSC drift, which is the only feature that requires
+training a controller for every map. The per-action drift is an alternative to the optimal actions
+on deterministic maps, but not when moves can slip. The difference between the tiers is clear but
+moderate. With greedy placement the lower tier reaches 76--88\,\% of the mean best known reward and
+the upper tier 88--95\,\%, and rollout selection narrows the difference further. Whether either tier
+is very good or only mediocre depends on how close the best known placements are to the true
+optimum. For practical use the \emph{atomic} group is the best choice. Its 18 node columns need
+nothing more expensive than one run of value iteration, and no controller has to be trained apart
+from the oracle.
+
+%==================================================================================================
+\section{Discussion}\label{sec:discussion}
+%==================================================================================================
+
+The results answer the research question positively within the training distributions, but several
+limitations restrict how far they can be generalised. This section discusses what the results mean
+and where their limits are.
+
+\paragraph{What the results mean.}
+The network learns placements that are clearly better than random and close to the best known ones,
+and a small amount of search with the oracle closes most of the remaining gap. The feature
+comparison explains part of this. The network needs to know which action is right in which state,
+because the controller can only change its behaviour at a sensor. This agrees with the decomposition
+heuristics of~\cite{zvizdenco2026}, which also build on the optimal actions. It may also explain
+why learning methods that treat the states as independent did poorly in~\cite{zvizdenco2026}, since
+the value of a sensor depends on the actions in its neighbourhood and on where the other sensors
+are.
+
+\paragraph{One training run per configuration.}
+Every network was trained once, from a single random seed. The variation between training runs is
+therefore unknown, and Section~\ref{sec:feature-eval} only interprets differences that are larger
+than about 0.02 and appear in every environment. Smaller differences between single networks, such
+as those within a tier of feature groups, may be caused by the training alone. Several seeds per
+configuration would allow a proper statistical test.
+
+\paragraph{The oracle is a local optimiser.}
+All rewards are the oracle's rewards. Section~\ref{sec:res-oracle} shows that the oracle's cost is on
+average less than 3\,\% above the best cost found, and that it ranks placements almost exactly like
+the best costs. It is still possible that the oracle misjudges some kinds of placement
+systematically, for example placements whose best controller is hard to reach from a uniform start.
+The network would then learn to avoid such placements even if they are good.
+
+\paragraph{The reference placements.}
+The best known placement is the optimum only on small maps. On larger maps it mostly comes from
+search guided by the network itself, so the shares of the best known reward are best-case values
+(Section~\ref{sec:perf-exact}). How far the network is from the true optimum on large maps is
+therefore unknown.
+
+\paragraph{Generalisation.}
+A separate network was trained for each environment, and apart from the benchmarks every test
+problem came from the training distribution. The results therefore do not show that a single network
+works across environments, or on maps that are much larger than those seen in training. The
+benchmarks give some evidence of transfer to other shapes and sizes, but only for budgets that keep
+the optimal cost.
+
+\paragraph{The relaxed problem.}
+The network solves the rSSP and not the SSP. On the benchmarks the two problems have the same
+answer, but in general a placement that is good for a controller with memory need not be good for a
+positional strategy, and the reverse. The results therefore do not transfer directly to the original
+SSP. The example in Section~\ref{sec:relaxed} also shows that memory does not help with every
+placement.
+
+\paragraph{Choices that were not tested.}
+The hyperparameters were not tuned systematically, and full attention was not compared with the
+sparse attention of Exphormer. The budgets of the test problems grow like $\sqrt{n}$, so other
+budget regimes were not studied. Finally, the explanation of the two tiers in
+Section~\ref{sec:feat-interpretation} has not been tested in isolation.
+
+%==================================================================================================
+\section{Conclusion}\label{sec:conclusion}
+%==================================================================================================
+
+This project set out to answer whether a graph neural network can learn to select sensors for the
+relaxed Sensor Selection Problem on unseen maps. The budgets were to lie far below those that
+preserve optimal behaviour, and the network was to learn from a controller-based oracle alone.
+Within the training distributions, the answer is yes. A network that combines gated graph convolutions with Exphormer
+attention places the sensors one at a time and reaches 89--93\,\% of the reward of the best known
+placement without any oracle call. With rollout selection and at most 50 oracle calls it reaches
+98--99\,\%, and on the small problems where every placement could be checked it finds an optimal
+placement on 85--96\,\% of them. The oracle that makes this possible trains a finite-state
+controller with an exact policy gradient in a fraction of a second. Its costs are on average less
+than 3\,\% above the best costs that much more expensive training finds.
+
+The first sub-question asked which features the network needs. The comparison of six feature groups
+splits them into two tiers in every environment. The network needs per-action information, and the
+optimal actions of the fully observable problem are enough. They raise the greedy reward by
+0.03--0.09 over the groups without per-action information, and no further feature improves on them.
+This includes the most expensive feature, which requires training a controller for every map.
+Features that describe where a fixed action leads are an alternative on deterministic maps, but not
+when moves can slip. The \emph{atomic} group is therefore the recommended choice.
+
+The second sub-question asked whether the method works across different kinds of environments, and
+it does. The same method, with the same settings, was trained on mazes, cubes and irregular Delaunay
+graphs, each with deterministic and with slippery moves. The absolute rewards differ, because the
+problems differ in difficulty, but the network reaches a similar share of the best known reward in
+all six environments. On the benchmarks of earlier work, the maze network also carries over to
+lines, grids and comb-shaped mazes with up to 225 states.
+
+\paragraph{Future work.}
+Several directions follow from the limitations in Section~\ref{sec:discussion}.
+\begin{itemize}
+  \item Train several seeds per configuration, so that differences between feature groups can be
+        tested properly.
+  \item Train one network on several environments or map sizes, and test it on maps larger than
+        those seen in training. The sparse attention of Exphormer matters more there, and a
+        comparison with full attention belongs here as well.
+  \item Test the explanation of the two tiers directly, for example by adding only per-action
+        transition probabilities as edge features to the \emph{extensive} group.
+  \item Make the reference stronger, by sampling many more placements on large maps or by solving
+        medium-sized maps exactly, to measure how far the network is from the optimum.
+  \item Use a more accurate oracle, for example with a few restarts, and study an oracle for
+        positional strategies, which would let the method address the original SSP.
+  \item Compare directly with the symbolic methods at budgets below the minimal one, where they are
+        reported to time out.
+\end{itemize}
+
+\begin{thebibliography}{99}
+%==================================================================================================
+\bibitem{alon2021}
+U.~Alon and E.~Yahav.
+\newblock On the bottleneck of graph neural networks and its practical implications.
+\newblock In \emph{ICLR}, 2021.
+
+\bibitem{anthony2017}
+T.~Anthony, Z.~Tian, and D.~Barber.
+\newblock Thinking fast and slow with deep learning and tree search.
+\newblock In \emph{NeurIPS}, 2017.
+
+\bibitem{bertsekas1991}
+D.~P. Bertsekas and J.~N. Tsitsiklis.
+\newblock An analysis of stochastic shortest path problems.
+\newblock \emph{Mathematics of Operations Research}, 16(3):580--595, 1991.
+
+\bibitem{bertsekas1997}
+D.~P. Bertsekas, J.~N. Tsitsiklis, and C.~Wu.
+\newblock Rollout algorithms for combinatorial optimization.
+\newblock \emph{Journal of Heuristics}, 3(3):245--262, 1997.
+
+\bibitem{bresson2017}
+X.~Bresson and T.~Laurent.
+\newblock Residual gated graph {ConvNets}.
+\newblock \emph{arXiv:1711.07553}, 2017.
+
+\bibitem{cao2007}
+Z.~Cao, T.~Qin, T.-Y. Liu, M.-F. Tsai, and H.~Li.
+\newblock Learning to rank: from pairwise approach to listwise approach.
+\newblock In \emph{ICML}, 2007.
+
+\bibitem{friedman2003}
+J.~Friedman.
+\newblock A proof of {Alon's} second eigenvalue conjecture.
+\newblock In \emph{STOC}, pages 720--724, 2003.
+
+\bibitem{gilmer2017}
+J.~Gilmer, S.~S. Schoenholz, P.~F. Riley, O.~Vinyals, and G.~E. Dahl.
+\newblock Neural message passing for quantum chemistry.
+\newblock In \emph{ICML}, 2017.
+
+\bibitem{hoory2006}
+S.~Hoory, N.~Linial, and A.~Wigderson.
+\newblock Expander graphs and their applications.
+\newblock \emph{Bulletin of the American Mathematical Society}, 43(4):439--561, 2006.
+
+\bibitem{junges2018}
+S.~Junges, N.~Jansen, R.~Wimmer, T.~Quatmann, L.~Winterer, J.-P. Katoen, and B.~Becker.
+\newblock Finite-state controllers of {POMDPs} using parameter synthesis.
+\newblock In \emph{UAI}, 2018.
+
+\bibitem{khalil2017}
+E.~Khalil, H.~Dai, Y.~Zhang, B.~Dilkina, and L.~Song.
+\newblock Learning combinatorial optimization algorithms over graphs.
+\newblock In \emph{NeurIPS}, 2017.
+
+\bibitem{konsta2024}
+A.~M. Konsta, A.~Lluch Lafuente, and C.~Matheja.
+\newblock What should be observed for optimal reward in {POMDPs}?
+\newblock In \emph{Computer Aided Verification (CAV)}, pages 373--394. Springer, 2024.
+
+\bibitem{loshchilov2019}
+I.~Loshchilov and F.~Hutter.
+\newblock Decoupled weight decay regularization.
+\newblock In \emph{ICLR}, 2019.
+
+\bibitem{meuleau1999}
+N.~Meuleau, L.~Peshkin, K.-E. Kim, and L.~P. Kaelbling.
+\newblock Learning finite-state controllers for partially observable environments.
+\newblock In \emph{UAI}, 1999.
+
+\bibitem{rampasek2022}
+L.~Ramp\'{a}\v{s}ek, M.~Galkin, V.~P. Dwivedi, A.~T. Luu, G.~Wolf, and D.~Beaini.
+\newblock Recipe for a general, powerful, scalable graph transformer.
+\newblock In \emph{NeurIPS}, 2022.
+
+\bibitem{shirzad2023}
+H.~Shirzad, A.~Velingker, B.~Venkatachalam, D.~J. Sutherland, and A.~K. Sinop.
+\newblock Exphormer: Sparse transformers for graphs.
+\newblock In \emph{ICML}, 2023.
+
+\bibitem{singh1994}
+S.~P. Singh, T.~Jaakkola, and M.~I. Jordan.
+\newblock Learning without state-estimation in partially observable {M}arkovian decision
+  processes.
+\newblock In \emph{ICML}, 1994.
+
+\bibitem{sutton2000}
+R.~S. Sutton, D.~McAllester, S.~Singh, and Y.~Mansour.
+\newblock Policy gradient methods for reinforcement learning with function approximation.
+\newblock In \emph{NeurIPS}, 2000.
+
+\bibitem{vaswani2017}
+A.~Vaswani, N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.~N. Gomez, {\L}.~Kaiser, and
+  I.~Polosukhin.
+\newblock Attention is all you need.
+\newblock In \emph{NeurIPS}, 2017.
+
+\bibitem{zvizdenco2026}
+A.~Zvizdenco and A.~Bosquetti.
+\newblock Scaling observation-aware planning in uncertain domains.
+\newblock MSc thesis, Technical University of Denmark, 2026.
+\end{thebibliography}
+
+\appendix
+
+%==================================================================================================
+\section{Input features}\label{app:features}
+%==================================================================================================
+
+Table~\ref{tab:features} lists the input features. Here $m$ is the number of actions of the
+environment, which is 4, 6 or 8. The column dyn.\ marks the features that depend on the current
+placement and are recomputed at every step.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{l c c X}
+    \toprule
+    feature & columns & dyn. & description \\
+    \midrule
+    \multicolumn{4}{l}{\emph{Node features}} \\
+    goal, start            & 2  &            & indicators \\
+    stay                   & 1  &            & probability of staying in place under a uniformly random action \\
+    sensor                 & 1  & \checkmark & the state has a sensor \\
+    sensors left           & 2  & \checkmark & sensors left to place, and as a fraction of $B$ \\
+    distance to goal       & 2  &            & fewest moves to the goal, relative to the map mean and $\log(1 + \cdot)$ \\
+    optimal cost $v^*$     & 2  &            & Eq.~\eqref{eq:bellman}, relative and $\log(1 + \cdot)$ \\
+    distance to sensor     & 2  & \checkmark & fewest moves to the nearest sensor, relative and $\log(1 + \cdot)$, or $-1$ if there is none \\
+    hitting time           & 2  & \checkmark & expected steps of a uniformly random walk to a goal or a sensor, relative and $\log(1 + \cdot)$ \\
+    no slip                & 1  & \checkmark & probability of following a shortest path to the nearest sensor without a slip \\
+    return probability     & 10 &            & probability that a random walk is back on the state within $k$ steps, $k = 1, \dots, 10$ \\
+    pure drift             & $3m + 2$ & \checkmark & per action the share of starts stuck here, the share passing here and the time until the path stops, plus the maxima of the first two over the actions \\
+    FSC drift              & 5  & \checkmark & occupancy, pass fraction, dark cost, gain if a sensor and cost ratio, for the dark policy of the controller trained without sensors \\
+    uniform drift          & 5  & \checkmark & the same for the uniform policy (switched off in all runs, so always zero) \\
+    shape                  & 5  &            & turns to the goal, distance to the next turn, dead end, dead-end depth, number of neighbours \\
+    \midrule
+    \multicolumn{4}{l}{\emph{Edge features}} \\
+    transition probability & 6  &            & under a uniformly random action, and the minimum and maximum over the actions, each in both directions \\
+    closer                 & 1  &            & $+1$, $-1$ or $0$ when the edge leads closer to the goal, further from it or neither \\
+    closer to sensor       & 1  & \checkmark & the same with respect to the nearest sensor \\
+    \midrule
+    \multicolumn{4}{l}{\emph{Candidate node features}} \\
+    route load             & 1  &            & fraction of states with the state on one of their shortest routes to the goal \\
+    closeness              & 1  &            & $\log(1 + \text{mean distance to the other states})$ \\
+    optimal action         & 8  &            & for every action, whether it is optimal in the state under full observability (optimal signature) \\
+    atomic group           & 2  &            & fraction of states with the same optimal signature, and fraction sharing an optimal action \\
+    coverage gain          & 1  & \checkmark & share of the total distance to the nearest sensor that a sensor on the state would remove \\
+    distance from sensor   & 1  & \checkmark & $\log(1 + \text{fewest moves from the nearest sensor to the state})$, or $-1$ if there is none \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Input features of the network. The fixed node features have $3m + 42$ columns ($54$ for a
+    maze) and the edge features $8$. The candidates add up to $14$ node columns.}
+  \label{tab:features}
+\end{table}
+
+%==================================================================================================
+\section{Hyperparameters and network details}\label{app:hyper}
+%==================================================================================================
+
+Table~\ref{tab:hyper} lists all settings of the method. The GatedGCN layer of
+Section~\ref{sec:gnn} updates the node embeddings $h_i$ and the edge embeddings $e_{ij}$ of the
+layer $\ell$ as
+\begin{align}
+  \hat{e}_{ij}^{(\ell)} &= D^{(\ell)} h_i^{(\ell)} + E^{(\ell)} h_j^{(\ell)} + C^{(\ell)} e_{ij}^{(\ell)},
+  \label{eq:gatedgcn-e}\\
+  \eta_{ij}^{(\ell)} &= \frac{\sigma\big(\hat{e}_{ij}^{(\ell)}\big)}
+                            {\sum_{k \in \mathcal{N}(i)} \sigma\big(\hat{e}_{ik}^{(\ell)}\big) + \epsilon},
+  \label{eq:gatedgcn-gate}\\
+  \hat{h}_i^{(\ell)} &= A^{(\ell)} h_i^{(\ell)} + \sum_{j \in \mathcal{N}(i)} \eta_{ij}^{(\ell)} \odot B^{(\ell)} h_j^{(\ell)},
+  \label{eq:gatedgcn-h}\\
+  h_i^{(\ell+1)} &= h_i^{(\ell)} + \mathrm{ReLU}\Big(\mathrm{BN}\big(\hat{h}_i^{(\ell)}\big)\Big),
+  \label{eq:gatedgcn-hout}\\
+  e_{ij}^{(\ell+1)} &= e_{ij}^{(\ell)} + \mathrm{ReLU}\Big(\mathrm{BN}\big(\hat{e}_{ij}^{(\ell)}\big)\Big),
+  \label{eq:gatedgcn-eout}
+\end{align}
+with learned matrices $A, \dots, E$, the logistic function $\sigma$ and the element-wise product
+$\odot$. The gate $\eta_{ij}$ weighs the message from the neighbour $j$. Batch normalisation (BN), a
+ReLU and residual connections follow for both the nodes and the edges.
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \begin{tabularx}{\textwidth}{llX}
+    \toprule
+    group & parameter & value \\
+    \midrule
+    collection  & episodes per iteration $E$                    & 1024 \\
+                & candidates, top $k$                           & 6 \\
+                & candidates, random $k'$                       & 3 \\
+                & all free states are candidates if at most     & $c_{\max} = 9$ \\
+                & follow the network, $\beta$                   & 0.2 \\
+                & samples                             & one per step of every episode \\
+    \midrule
+    fitting     & target temperature $T$                & 0.5 \\
+                & minimum spread $\sigma_{\min}$                & 0.01 \\
+                & replay buffer $N$                             & last 2 iterations \\
+                & epochs per iteration                          & 2 \\
+                & batch size                                    & 32 \\
+                & optimiser                                     & AdamW~\cite{loshchilov2019}, default $\beta_1, \beta_2$ \\
+                & weight decay                                  & $10^{-4}$ \\
+                & gradient clip (norm)                          & 1 \\
+                & learning rate                                 & $5 \cdot 10^{-4}$ \\
+                & final learning rate                           & $5 \cdot 10^{-5}$ \\
+                & learning-rate decay starts after              & 90\% of the iterations (linear) \\
+                & iterations                                    & 20 or 30 (Section~\ref{sec:training-runs}) \\
+    \midrule
+    network     & layer                                         & GatedGCN + Exphormer attention \\
+                & layers                                        & 5 \\
+                & hidden size $d$                               & 96 \\
+                & attention heads                               & 4 \\
+                & dropout                                       & 0 \\
+                & batch normalisation in the layers             & yes \\
+                & encoders                                      & linear, no batch normalisation \\
+                & output head                                   & 2-layer MLP \\
+                & attention edges                               & map edges $\cup$ expander $\cup$ virtual node \\
+                & virtual nodes                                 & 1 \\
+                & expander                                      & 4 Hamiltonian cycles (degree 8) \\
+                & expander draws, gap tolerance                & at most 100, $0.1$ below $8 - 2\sqrt{7}$ \\
+                & complete graph instead of expander if         & at most 10 states \\
+                & node features                                 & per experiment (Section~\ref{sec:features}) \\
+                & positional encodings                          & none \\
+    \midrule
+    oracle      & step length $\eta$                            & 0.05 \\
+                & maximal steps                                 & 1000 \\
+                & early stopping $\delta$, patience $p$         & $10^{-3}$ relative, 25 steps \\
+                & iterate returned                              & best seen \\
+                & node updates                                  & simultaneous, from one solve \\
+                & warm-up                                       & none \\
+                & initial policy                                & uniform \\
+                & pruning threshold $p_{\min}$                  & 0.01 \\
+                & pruning rounds                                & at most 5 \\
+    \midrule
+    inference   & rollout selection, placements $k_{\mathrm{roll}}$ & 100 (Section~\ref{sec:feature-eval}) and 50 (Section~\ref{sec:performance}) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{All hyperparameters of the method, shared by every run. The runs that were continued to 30
+    iterations (Section~\ref{sec:experiments}) kept the learning rate at $5 \cdot 10^{-4}$ in the
+    added iterations.}
+  \label{tab:hyper}
+\end{table}
+
+%==================================================================================================
+\section{Expander graphs}\label{app:expanders}
+%==================================================================================================
+
+Let $G'$ be a $d$-regular graph on $n$ nodes with the adjacency eigenvalues
+$d = \lambda_1 \ge \lambda_2 \ge \dots \ge \lambda_n$. It is an \emph{$\varepsilon$-expander} if
+$\max\{|\lambda_2|, |\lambda_n|\} \le \varepsilon d$. Expanders are sparse approximations of the
+complete graph $K_n$. With $L$ denoting the graph Laplacian, a $d$-regular $\varepsilon$-expander
+satisfies
+\begin{equation}\label{eq:spectral}
+  (1 - \varepsilon)\, \tfrac{1}{n} L_{K_n} \;\preceq\; \tfrac{1}{d} L_{G'} \;\preceq\;
+  (1 + \varepsilon)\, \tfrac{1}{n} L_{K_n}.
+\end{equation}
+Random walks on such a graph mix in $O(\log n)$ steps, and its diameter is
+$O(\log n)$~\cite{hoory2006}. A stack of $O(\log n)$ attention layers along an expander therefore
+lets every pair of nodes interact, while each layer uses only $O(n)$ edges~\cite{shirzad2023}. The
+smallest $\varepsilon$ that can be achieved for the degree $d$ is about $2\sqrt{d - 1}/d$, and
+graphs that attain it are called Ramanujan graphs. Random regular graphs are nearly Ramanujan with
+high probability, also when they are built as the union of $d/2$ random Hamiltonian
+cycles~\cite{friedman2003}. This is the construction used here, with four cycles and therefore the
+degree 8. Up to 100 such graphs are drawn. The first one whose spectral gap comes within 0.1 of the
+Ramanujan bound $8 - 2\sqrt{7}$ is used, and otherwise the best one drawn. Maps with at most 10
+states use the complete graph instead (Table~\ref{tab:hyper}).
+
+%==================================================================================================
+\section{Sanity checks of the oracle}\label{app:sanity}
+%==================================================================================================
+
+With a sensor on every non-goal state the controller always knows its state, so its optimal cost is
+$\Cfull$. The oracle reaches $r = 1$ to within $10^{-6}$ on every map of the deterministic
+environments. On the slippery maps it comes within 1\,\% of $r = 1$ on every map and within 0.1\,\%
+on 75--99.5\,\% of them, and the remainder is due to the stopping tolerance of the oracle.
+
+The training logs also count rewards above $1 + 10^{-6}$, which belong to controllers whose cost was
+reported below $\Cfull$. No controller can reach such a cost. This happened four times in the 36
+runs of Section~\ref{sec:feature-eval}, among about 31 million trained controllers. The experiment
+of Section~\ref{sec:res-oracle} shows where such numbers come from. Once a policy is nearly
+deterministic, the linear system for its cost can be so badly conditioned that the solver returns a
+meaningless cost that still passes its own error estimate. The experiment detects these solves by a
+cost-to-go below the optimum of the state under full observability. Among the 7050 controllers that
+the oracle trained for the experiment, this happened once, on a maze. The long runs, which push the
+policies further towards determinism, produced 79--144 such solves in each deterministic
+environment and none in the slippery ones. A bad solve that does not fall below $\Cfull$ goes
+unnoticed in training, but at about one in 7000 controllers its effect on the rewards is
+negligible.
+
+\end{document}

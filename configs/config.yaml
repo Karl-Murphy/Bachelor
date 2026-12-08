@@ -1,0 +1,66 @@
+iterations: 30
+seed: None
+test_seed: 0
+expander_seed: None
+
+eval_every: 0
+eval_maps: 100
+eval_k: 25
+final_eval_maps: 1000
+final_eval_k: 100
+
+episodes_per_iter: 1024
+k: 6
+m: 3
+eval_all_threshold: 9
+
+beta: 0.2
+
+tau: 0.5
+std_min: 1.0e-2
+
+buffer_iters: 2
+train_epochs: 2
+batch_size: 32
+
+lr: 5.0e-4
+lr_target: 5.0e-5
+lr_drop_start: 0.9
+
+weight_decay: 0.0001
+grad_clip: 1.0
+
+instances:
+  sizes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  size_weights: [0.1, 0.125, 0.15, 0.175, 0.2, 0.2, 0.175, 0.15, 0.125, 0.1]
+  goal: [random]
+  wall_prob: {mean: 0.45, std: 0.175, min: 0.0, max: 0.9}
+  budget_exponent: {mean: 0.5, std: 0.1}
+
+oracle_workers: null
+
+oracle_train:
+  n_iterations: 1000
+  lr: 0.05
+  min_improvement: 0.001
+  patience: 25
+  prune_tau: 0.01
+  prune_rounds: 5
+
+model:
+  drifts: [fsc]
+  extra_features: []
+  drop_features: []
+  pure_actions: null
+
+  exp_deg: 4
+  num_virt_node: 1
+
+  layers: 5
+  dim_hidden: 96
+  n_heads: 4
+  dropout: 0
+  layers_post_mp: 2
+
+test_cache_path: cache/test_oracle.sqlite
+oracle_cache_path: cache/oracle.sqlite
